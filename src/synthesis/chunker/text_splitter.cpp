@@ -236,6 +236,13 @@ static std::vector<bool> precompute_protected_positions(const std::string & text
 
 /* ---- 3.3: split_sentences using pre-computed positions (O(1) lookup per char) ---- */
 
+/// Byte length of the sentence-ending mark at `pos`, or 0.
+static size_t terminal_length(const std::string & s, size_t pos) {
+    if (pos >= s.size()) return 0;
+    if (s[pos] == '.' || s[pos] == '!' || s[pos] == '?') return 1;
+    return char_is_ellipsis(s, pos) || char_is_zh_sentence_punct(s, pos) ? 3 : 0;
+}
+
 static std::vector<std::string> split_sentences_internal(
     const std::string & text,
     const std::vector<bool> & pre_protected) {
@@ -253,7 +260,8 @@ static std::vector<std::string> split_sentences_internal(
                 is_boundary = true;
             } else {
                 char next = text[i + 1];
-                if (next == ' ' || next == '"' || next == ')') {
+                if (std::isspace(static_cast<unsigned char>(next)) ||
+                    next == '"' || next == ')') {
                     is_boundary = true;
                 } else if (i + 3 < text.size() &&
                            static_cast<unsigned char>(text[i + 1]) == 0xE2 &&
@@ -274,6 +282,12 @@ static std::vector<std::string> split_sentences_internal(
 
         if (is_boundary) {
             size_t end = i + boundary_len;
+
+            // "?!" and "!!!" close one sentence: the marks after the first
+            // would otherwise become units with nothing but punctuation to say.
+            while (const size_t n = terminal_length(text, end)) {
+                end += n;
+            }
 
             // Include trailing closing quotes/parentheses
             size_t closer_len = 0;
@@ -314,7 +328,7 @@ bool is_sentence_boundary(const std::string & text, size_t pos) {
     char c = text[pos];
     if (char_is_zh_sentence_punct(text, pos)) return true;
     if (c == '.') return !is_protected_token(text, pos) && (pos + 1 >= text.size() ||
-        text[pos+1] == ' ' || text[pos+1] == '"' || text[pos+1] == ')' ||
+        std::isspace(static_cast<unsigned char>(text[pos+1])) || text[pos+1] == '"' || text[pos+1] == ')' ||
         (pos + 3 < text.size() && static_cast<unsigned char>(text[pos+1]) == 0xE2 &&
          static_cast<unsigned char>(text[pos+2]) == 0x80 &&
          static_cast<unsigned char>(text[pos+3]) == 0x9D));

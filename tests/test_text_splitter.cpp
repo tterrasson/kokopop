@@ -169,6 +169,23 @@ TEST_CASE("split_sentences mandarin closing quotes") {
     CHECK_EQ(parts[1], "然后走了。");
 }
 
+TEST_CASE("split_sentences keeps a run of terminal marks together") {
+    auto parts = split_sentences("Wow!!! Really?! Wait\xE2\x80\xA6! Yes.");
+    REQUIRE_EQ(parts.size(), 4u);
+    CHECK_EQ(parts[0], "Wow!!! ");
+    CHECK_EQ(parts[1], "Really?! ");
+    CHECK_EQ(parts[2], "Wait\xE2\x80\xA6! ");
+    CHECK_EQ(parts[3], "Yes.");
+    CHECK_EQ(split_sentences("真的？！好！！").size(), 2u);
+    CHECK_EQ(split_sentences("(Really?!) Yes.").size(), 2u);
+}
+
+TEST_CASE("split_sentences ends a sentence at a line break") {
+    auto parts = split_sentences("First line.\nSecond line.\nThird");
+    CHECK_EQ(parts.size(), 3u);
+    CHECK(is_sentence_boundary("One.\nTwo.", 3));
+}
+
 TEST_CASE("split_sentences empty") {
     auto parts = split_sentences("");
     CHECK_EQ(parts.size(), 0u);
