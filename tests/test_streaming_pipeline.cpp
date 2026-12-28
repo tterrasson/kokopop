@@ -252,6 +252,30 @@ TEST_CASE("stdio_streamer_stop_ends_the_session") {
                   "{\"text\":\"Not this.\",\"flush\":true}\n") == expected);
 }
 
+TEST_CASE("incremental_streamer_stops_when_callback_returns_false") {
+    auto model = load_mock_model();
+    std::string text;
+    for (int i = 0; i < 20; ++i) {
+        text += "Alpha beta gamma delta epsilon zeta. ";
+    }
+
+    // Enough text for several chunks, or stopping would prove nothing.
+    Capture all;
+    kokopop::IncrementalStreamer whole(*model, "af_heart", 1.0f,
+                                       kokopop::StreamMode::Adaptative, record_callback, &all);
+    whole.feed_text(text);
+    whole.flush();
+    REQUIRE_GT(all.indices.size(), 2u);
+
+    Capture cap;
+    cap.stop_after_index = 0;
+    kokopop::IncrementalStreamer streamer(*model, "af_heart", 1.0f,
+                                          kokopop::StreamMode::Adaptative, record_callback, &cap);
+    streamer.feed_text(text);
+    streamer.flush();
+    CHECK_EQ(cap.indices.size(), 1u);
+}
+
 // ---- Chunk joins ----
 
 TEST_CASE("chunk_joins_play_every_sample_once") {

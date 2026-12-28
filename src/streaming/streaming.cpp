@@ -428,8 +428,12 @@ void IncrementalStreamer::flush() {
 
         prev_tail = std::move(out_tail);
 
-        callback_(processed.data(), processed.size(), chunk_counter_, user_data_);
+        const bool continue_streaming =
+            callback_(processed.data(), processed.size(), chunk_counter_, user_data_);
         ++chunk_counter_;
+        if (!continue_streaming) {
+            stop();
+        }
     }
 }
 
