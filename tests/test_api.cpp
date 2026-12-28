@@ -505,3 +505,25 @@ TEST_CASE("api_synthesis_options_equal_to_struct_defaults_are_applied") {
 
     kokopop_model_free(model);
 }
+
+TEST_CASE("api_synthesize_text_chunks_the_default_voice_like_the_named_one") {
+    // The Mandarin chunk sizes were chosen from the requested name, which is
+    // empty when the caller relies on the model's default voice.
+    const std::string path = write_mock_gguf("kokopop_mock_test_zh.gguf", "zf_mock");
+    kokopop_model * model = nullptr;
+    REQUIRE_EQ(kokopop_model_load(path.c_str(), nullptr, &model), KOKOPOP_OK);
+
+    std::string text;
+    for (int i = 0; i < 100; ++i) text += "abc abc. ";
+    kokopop_audio named{}, fallback{};
+    REQUIRE_EQ(kokopop_synthesize_text(model, text.c_str(), "zf_mock", 1.0f, &named), KOKOPOP_OK);
+    REQUIRE_EQ(kokopop_synthesize_text(model, text.c_str(), "", 1.0f, &fallback), KOKOPOP_OK);
+    // The mock's waveform depends on the voice name, hence a few samples of
+    // silence trimmed differently; other chunk sizes move it by thousands.
+    CHECK_NEAR(named.n_samples, fallback.n_samples, 100);
+
+    kokopop_audio_free(&named);
+    kokopop_audio_free(&fallback);
+    kokopop_model_free(model);
+    std::remove(path.c_str());
+}

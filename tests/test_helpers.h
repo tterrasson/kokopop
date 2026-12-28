@@ -73,8 +73,8 @@ inline void align_to(std::vector<uint8_t> & out, size_t alignment) {
     }
 }
 
-inline std::string write_mock_gguf() {
-    const std::string path = "kokopop_mock_test.gguf";
+inline std::string write_mock_gguf(const std::string & path = "kokopop_mock_test.gguf",
+                                   const std::string & voice = "af_heart") {
     std::vector<uint8_t> bytes;
     bytes.insert(bytes.end(), {'G', 'G', 'U', 'F'});
     put_u32(bytes, 3);
@@ -86,9 +86,9 @@ inline std::string write_mock_gguf() {
     put_kv_bool(bytes, "kokopop.mock", true);
     put_kv_u32(bytes, "kokopop.sample_rate", 24000);
     put_kv_str_array(bytes, "tokenizer.ggml.tokens", {"", "a", "b", "c", " ", "ɑ", "ɔ", "ʃ"});
-    put_kv_str_array(bytes, "kokopop.voices", {"af_heart"});
+    put_kv_str_array(bytes, "kokopop.voices", {voice});
 
-    put_string(bytes, "kokopop.voice.af_heart");
+    put_string(bytes, "kokopop.voice." + voice);
     put_u32(bytes, 2);
     put_u64(bytes, 4);
     put_u64(bytes, 2);

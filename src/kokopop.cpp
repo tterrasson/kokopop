@@ -165,10 +165,14 @@ kokopop::SynthesisSessionOptions make_session_options(
     return out;
 }
 
-kokopop::ChunkConfig text_synthesis_config_for_voice(const std::string & voice) {
+kokopop::ChunkConfig text_synthesis_config_for_voice(const kokopop::Model & model,
+                                                     const std::string & voice) {
     kokopop::ChunkConfig config = kokopop::make_long_form_config();
-    const char lang = voice.empty() ? 'a' : voice[0];
-    if (lang == 'z') {
+    // The resolved voice's language, not the name's first letter: an empty name
+    // is the model's default voice, and only Kokoro names voices by language.
+    const kokopop::VoiceDesc * desc =
+        model.arch->find_voice(kokopop::resolve_voice_name(voice, model));
+    if (desc != nullptr && desc->normalization_lang == 'z') {
         // Mandarin is more stable when medium-length sentences stay in a
         // single inference pass instead of being split at clause boundaries.
         config.target_min_tokens = 80;
@@ -234,7 +238,7 @@ int kokopop_synthesize_text(
         options.voice = voice_s;
         options.speed = speed;
         options.mode = kokopop::StreamMode::LongForm;
-        options.chunk_config = text_synthesis_config_for_voice(voice_s);
+        options.chunk_config = text_synthesis_config_for_voice(*model->impl, voice_s);
         options.has_chunk_config = true;
         options.use_exact_chunk_config = true;
         kokopop::SynthesisSession session(*model->impl, options);
