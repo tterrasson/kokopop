@@ -36,6 +36,13 @@ struct KokoroGenerationProbe {
 
 ggml_tensor * require_tensor(KokoroArch & model, const char * name, std::string & error);
 
+/// Index of sample i of a signal of n samples extended by reflection about its
+/// end points, as torch.stft(center=True) pads: x[2] x[1] | x[0] x[1] x[2] ...
+/// Out of [0, n) when i lies further than n - 1 samples outside the signal.
+constexpr int64_t reflect_index(int64_t i, int64_t n) {
+    return i < 0 ? -i : i >= n ? 2 * (n - 1) - i : i;
+}
+
 // ---------------------------------------------------------------------------
 // Graph operations (defined in graph_ops.cpp)
 // ---------------------------------------------------------------------------

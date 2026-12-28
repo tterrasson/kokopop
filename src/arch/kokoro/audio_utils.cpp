@@ -384,15 +384,7 @@ static bool fill_harmonic_stft(
                 ws[n] = source[static_cast<size_t>(first + n)] * window[n];
         } else {
             for (int n = 0; n < n_fft; ++n) {
-                int64_t src_i = first + n;
-
-                // reflect padding: matches torch.stft(center=True) default behaviour
-                if (src_i < 0) {
-                    src_i = -src_i - 1;
-                } else if (src_i >= n_samples) {
-                    src_i = 2 * n_samples - src_i - 1;
-                }
-
+                const int64_t src_i = reflect_index(first + n, n_samples);
                 if (src_i >= 0 && src_i < n_samples) {
                     ws[n] = source[static_cast<size_t>(src_i)] * window[n];
                 }

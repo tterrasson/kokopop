@@ -42,6 +42,15 @@ static std::unique_ptr<KokoroArch> make_stft_test_model() {
 // Instead we verify the cached buffers in Model grow correctly.
 // The actual correctness is validated through the roundtrip tests below.
 
+TEST_CASE("reflect_index_matches_torch_reflect_padding") {
+    // torch.nn.functional.pad(torch.arange(5), (3, 3), mode="reflect")
+    const std::vector<int64_t> want = {3, 2, 1, 0, 1, 2, 3, 4, 3, 2, 1};
+    for (int64_t i = 0; i < static_cast<int64_t>(want.size()); ++i) {
+        CAPTURE(i);
+        CHECK_EQ(kokopop::reflect_index(i - 3, 5), want[static_cast<size_t>(i)]);
+    }
+}
+
 TEST_CASE("stft_buffers_grow_monotonically") {
     auto model = make_stft_test_model();
     // The STFT buffer fields start empty.
