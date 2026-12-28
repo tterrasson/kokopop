@@ -23,43 +23,37 @@ bool verbose_logs() {
     return on;
 }
 
-/// Post-process one raw chunk (trim + boundary pause) and crossfade it onto
-/// the previous chunk's tail. Updates `prev_tail` in place for the next
-/// chunk. Shared by infer_chunk() and the pipelined stream_synthesize() so
-/// the two paths cannot drift apart.
+} // namespace
+
 std::vector<float> postprocess_and_crossfade(
-    const SynthesisPlan & plan,
-    int chunk_idx,
+    const Chunk & chunk,
+    const ChunkConfig & config,
     const std::vector<float> & raw_samples,
-    std::vector<float> & prev_tail,
+    std::vector<float> & held_tail,
     int sample_rate)
 {
-    const Chunk & chunk = plan.chunks[static_cast<size_t>(chunk_idx)];
-
-    auto processed = postprocess_chunk_audio(raw_samples, chunk, chunk_idx,
-                                             static_cast<int>(plan.chunks.size()),
-                                             plan.config, sample_rate);
-
-    if (!prev_tail.empty() && !processed.empty()) {
-        processed = apply_crossfade_smart(prev_tail, processed, chunk.boundary_after,
-                                          plan.config.crossfade_ms, sample_rate);
+    auto processed = postprocess_chunk_audio(raw_samples, chunk, 0, 1, config, sample_rate);
+    if (processed.empty()) {
+        return processed;
+    }
+    if (!held_tail.empty()) {
+        processed = apply_crossfade(held_tail, processed, config.crossfade_ms, sample_rate);
+        held_tail.clear();
     }
 
-    // Save tail for the next chunk's crossfade.
-    const size_t crossfade_samples = ms_to_samples(plan.config.crossfade_ms, sample_rate);
-    if (!processed.empty() && crossfade_samples > 0) {
-        const size_t tail_start = processed.size() > crossfade_samples
-            ? processed.size() - crossfade_samples
-            : 0;
-        prev_tail.assign(processed.begin() + static_cast<ptrdiff_t>(tail_start),
-                         processed.end());
-    } else {
-        prev_tail.clear();
+    // A pause at least as long as the fade leaves nothing to blend: both sides
+    // of the join are already silent. Otherwise the end of this chunk is speech
+    // that runs into the next one, and is held back until that one is there.
+    const size_t fade = ms_to_samples(config.crossfade_ms, sample_rate);
+    const size_t pause =
+        ms_to_samples(pause_for_boundary(chunk.boundary_after, config), sample_rate);
+    if (!chunk.is_last && pause < fade && processed.size() > fade) {
+        const auto tail_start = processed.end() - static_cast<ptrdiff_t>(fade);
+        held_tail.assign(tail_start, processed.end());
+        processed.erase(tail_start, processed.end());
     }
     return processed;
 }
-
-} // namespace
 
 // ---------------------------------------------------------------------------
 // SynthesisPlan helpers
@@ -206,7 +200,7 @@ std::vector<float> infer_chunk(
 
     // --- Post-process + crossfade with previous chunk (shared helper) ---
     std::vector<float> tail = prev_tail;  // helper updates the tail in place
-    auto processed = postprocess_and_crossfade(plan, chunk_idx, raw_audio, tail, sample_rate);
+    auto processed = postprocess_and_crossfade(chunk, plan.config, raw_audio, tail, sample_rate);
     out_tail = std::move(tail);
 
     return processed;
@@ -331,9 +325,6 @@ StreamHandle stream_synthesize(
                 if (!cur.error.empty() || cur.samples.empty()) {
                     std::fprintf(stderr, "[kokopop] WARNING chunk[%d]: %s — skipping\n",
                                 i, cur.error.empty() ? "no audio" : cur.error.c_str());
-                    // Don't crossfade the next chunk onto a tail from before
-                    // the failed chunk.
-                    prev_tail.clear();
                     continue;
                 }
 
@@ -344,7 +335,8 @@ StreamHandle stream_synthesize(
                 }
 
                 auto processed = postprocess_and_crossfade(
-                    plan, i, cur.samples, prev_tail, sample_rate);
+                    plan.chunks[static_cast<size_t>(i)], plan.config, cur.samples,
+                    prev_tail, sample_rate);
 
                 const bool continue_streaming = (*cb_shared)(
                     processed.data(), processed.size(), i, user_data);
@@ -431,7 +423,6 @@ void IncrementalStreamer::flush() {
         if (processed.empty()) {
             std::fprintf(stderr, "[kokopop] WARNING chunk[%d]: %s — skipping\n",
                         chunk_counter_, error.c_str());
-            prev_tail.clear();
             continue;
         }
 

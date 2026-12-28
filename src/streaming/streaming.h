@@ -117,6 +117,17 @@ SynthesisPlan prepare_synthesis(
     std::string & error,
     const ChunkConfig * chunk_config_override = nullptr);
 
+/// Trim one raw chunk, add its boundary pause and crossfade it onto what was
+/// held back of the previous one. When speech runs on into the next chunk, its
+/// end is held back in turn: `held_tail` is updated in place and is *not* part
+/// of the returned samples, so every sample is heard once.
+std::vector<float> postprocess_and_crossfade(
+    const Chunk & chunk,
+    const ChunkConfig & config,
+    const std::vector<float> & raw_samples,
+    std::vector<float> & held_tail,
+    int sample_rate);
+
 /// Phase 2 — Infer a single chunk of audio.
 ///
 /// This function calls into the GGML backend (synthesize_phonemes +
@@ -126,10 +137,11 @@ SynthesisPlan prepare_synthesis(
 /// Parameters:
 ///   plan       — prepared synthesis plan (read-only)
 ///   chunk_idx  — index of the chunk to infer (0-based)
-///   prev_tail  — tail samples from the previous chunk (for crossfade).
+///   prev_tail  — samples held back from the previous chunk (its `out_tail`).
 ///                Pass empty vector for the first chunk.
-///   out_tail   — output: tail samples from this chunk for the next crossfade.
-///                Only populated if crossfade_ms > 0.
+///   out_tail   — output: end of this chunk, held back from the returned
+///                samples to be crossfaded into the next one. Empty when a
+///                pause separates the two.
 ///   seq_index  — position of the chunk in the whole utterance, used to seed
 ///                sanoTTS's per-chunk noise. Callers that hand over a plan
 ///                holding a single chunk at a time (adaptative, incremental)

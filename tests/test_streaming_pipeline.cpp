@@ -251,3 +251,54 @@ TEST_CASE("stdio_streamer_stop_ends_the_session") {
     CHECK(wav_for("{\"text\":\"One sentence. Another one.\",\"stop\":true}\n"
                   "{\"text\":\"Not this.\",\"flush\":true}\n") == expected);
 }
+
+// ---- Chunk joins ----
+
+TEST_CASE("chunk_joins_play_every_sample_once") {
+    // The end of a chunk used to be both returned and blended into the next
+    // one: 25 ms of speech were heard twice wherever a sentence was split.
+    constexpr int kRate = 1000;  // one sample per millisecond
+    kokopop::ChunkConfig config;
+    config.trim_silence = false;
+    config.crossfade_ms = 25;
+    config.sentence_pause_ms = 180;
+
+    const std::vector<float> raw(100, 0.5f);
+    kokopop::Chunk first;
+    first.is_first = true;
+    kokopop::Chunk last;
+    last.is_last = true;
+
+    SUBCASE("speech running on is crossfaded") {
+        first.boundary_after = kokopop::Boundary::None;
+        // The pause of a chunk says nothing about the join before it.
+        last.boundary_after = kokopop::Boundary::Sentence;
+
+        std::vector<float> held;
+        auto out = kokopop::postprocess_and_crossfade(first, config, raw, held, kRate);
+        CHECK_EQ(out.size(), 75u);
+        CHECK_EQ(held.size(), 25u);
+        const auto next = kokopop::postprocess_and_crossfade(last, config, raw, held, kRate);
+        CHECK(held.empty());
+
+        out.insert(out.end(), next.begin(), next.end());
+        REQUIRE_EQ(out.size(), 175u);
+        for (float v : out) CHECK_NEAR(v, 0.5f, 1e-6);
+    }
+
+    SUBCASE("a pause is neither lengthened nor faded") {
+        first.boundary_after = kokopop::Boundary::Sentence;
+        std::vector<float> held;
+        const auto out = kokopop::postprocess_and_crossfade(first, config, raw, held, kRate);
+        CHECK_EQ(out.size(), 280u);
+        CHECK(held.empty());
+        CHECK(kokopop::postprocess_and_crossfade(last, config, raw, held, kRate) == raw);
+    }
+
+    SUBCASE("a chunk shorter than the fade is not swallowed") {
+        const std::vector<float> tiny(10, 0.5f);
+        std::vector<float> held;
+        CHECK(kokopop::postprocess_and_crossfade(first, config, tiny, held, kRate) == tiny);
+        CHECK(held.empty());
+    }
+}
