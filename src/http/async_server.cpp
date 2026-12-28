@@ -405,7 +405,7 @@ void AsyncHttpServer::_event_loop() {
 
             RequestContext::AudioChunk chunk;
             bool encoder_failed = false;
-            while (conn.write_buffer.size() <= WRITE_BUFFER_HIGH_WATER &&
+            while (conn.write_buffer.size() - conn.write_offset <= WRITE_BUFFER_HIGH_WATER &&
                    conn.req_ctx->try_pop(chunk)) {
                 if (conn.stream_encoder) {
                     std::vector<char> encoded;
@@ -539,10 +539,16 @@ void AsyncHttpServer::_process_pending_requests(int fd, Connection & conn) {
 void AsyncHttpServer::_handle_connection_write(int fd, Connection & conn) {
     if (conn.write_buffer.empty()) return;
 
-    ssize_t n = async_socket::write_fd(fd, conn.write_buffer.data(),
-                                       conn.write_buffer.size());
+    ssize_t n = async_socket::write_fd(fd, conn.write_buffer.data() + conn.write_offset,
+                                       conn.write_buffer.size() - conn.write_offset);
     if (n > 0) {
-        conn.write_buffer.erase(0, static_cast<size_t>(n));
+        // Drop what was sent only once it is half of the buffer: shifting a
+        // large WAV down after every partial write is quadratic.
+        conn.write_offset += static_cast<size_t>(n);
+        if (conn.write_offset >= conn.write_buffer.size() - conn.write_offset) {
+            conn.write_buffer.erase(0, conn.write_offset);
+            conn.write_offset = 0;
+        }
         if (conn.write_buffer.empty() && conn.state != Connection::STATE_STREAMING) {
             if (conn.close_after_write || !conn.keep_alive) {
                 _close_connection(fd);

@@ -138,6 +138,7 @@ private:
         std::unique_ptr<HttpAudioStreamEncoder> stream_encoder;
         bool stream_started = false; // response head written
         std::string write_buffer;
+        size_t write_offset = 0;    // bytes of write_buffer already sent
         bool was_streaming = false; // set on streaming start, used to update _active_streams on close
 
         enum {

@@ -134,3 +134,23 @@ TEST_CASE("async_server_reports_a_synthesis_failure") {
     server.stop();
     server.join();
 }
+
+TEST_CASE("async_server_sends_a_large_body_intact") {
+    // Far more than a socket buffer, so it takes many partial writes.
+    std::vector<char> body(8 << 20);
+    for (size_t i = 0; i < body.size(); ++i) body[i] = static_cast<char>(i * 2654435761u >> 24);
+    kokopop::AsyncHttpServer server;
+    server.route("/big", [&](kokopop::HttpRequest &, kokopop::HttpResponse & res) {
+        res.body.assign(body.begin(), body.end());
+        return false;
+    });
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+    const std::string response = http_roundtrip(port, "GET /big HTTP/1.1\r\n\r\n");
+    const size_t head = response.find("\r\n\r\n");
+    REQUIRE(head != std::string::npos);
+    REQUIRE(response.size() - head - 4 == body.size());
+    CHECK(std::equal(body.begin(), body.end(), response.begin() + static_cast<ptrdiff_t>(head) + 4));
+    server.stop();
+    server.join();
+}
