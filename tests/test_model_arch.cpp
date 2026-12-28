@@ -81,9 +81,7 @@ std::string write_archless_gguf() {
     put_u64(bytes, 1);  // one kv
     put_kv_u32(bytes, "general.alignment", 32);
     align_to(bytes, 32);
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char *>(bytes.data()),
-              static_cast<std::streamsize>(bytes.size()));
+    publish_file(path, bytes);
     return path;
 }
 

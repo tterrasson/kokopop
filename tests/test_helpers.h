@@ -15,9 +15,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
+#include <random>
 #include <string>
+#include <system_error>
 #include <vector>
 
 inline void put_u32(std::vector<uint8_t> & out, uint32_t v) {
@@ -73,6 +76,20 @@ inline void align_to(std::vector<uint8_t> & out, size_t alignment) {
     }
 }
 
+/// Writes a fixture under its name in one step. ctest -j runs one process per
+/// test in the same directory, and truncating the file in place would pull it
+/// from under another process that has it mapped.
+inline void publish_file(const std::string & path, const std::vector<uint8_t> & bytes) {
+    const std::string partial = path + "." + std::to_string(std::random_device{}()) + ".tmp";
+    {
+        std::ofstream out(partial, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    }
+    std::error_code ec;
+    std::filesystem::rename(partial, path, ec);
+    CHECK_FALSE(ec);
+}
+
 inline std::string write_mock_gguf(const std::string & path = "kokopop_mock_test.gguf",
                                    const std::string & voice = "af_heart") {
     std::vector<uint8_t> bytes;
@@ -100,8 +117,7 @@ inline std::string write_mock_gguf(const std::string & path = "kokopop_mock_test
         put_f32(bytes, static_cast<float>(i) / 8.0f);
     }
 
-    std::ofstream out(path, std::ios::binary);
-    out.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    publish_file(path, bytes);
     return path;
 }
 
