@@ -133,10 +133,6 @@ AsyncHttpServer::AsyncHttpServer() {
 AsyncHttpServer::~AsyncHttpServer() {
     stop();
     join();
-    if (_server_fd >= 0) {
-        async_socket::close_fd(_server_fd);
-        _server_fd = -1;
-    }
 }
 
 void AsyncHttpServer::route(const std::string & path, RequestHandler handler) {
@@ -224,12 +220,15 @@ void AsyncHttpServer::set_idle_unload(int idle_seconds, ModelReloadFn reload_fn,
 }
 
 void AsyncHttpServer::stop() {
-    _running.store(false);
-    _idle_cv.notify_all();
-    if (_server_fd >= 0) {
-        async_socket::close_fd(_server_fd);
-        _server_fd = -1;
+    {
+        // Under the mutex, or the idle thread could test the flag, miss the
+        // notification and hold join() for a whole wait period.
+        std::lock_guard<std::mutex> lock(_idle_cv_mutex);
+        _running.store(false);
     }
+    _idle_cv.notify_all();
+    // The event loop still polls the listening socket: join() closes it.
+    _wake->notify();
 }
 
 void AsyncHttpServer::join() {
@@ -243,6 +242,10 @@ void AsyncHttpServer::join() {
         if (conn.fd >= 0) async_socket::close_fd(conn.fd);
     }
     _connections.clear();
+    if (_server_fd >= 0) {
+        async_socket::close_fd(_server_fd);
+        _server_fd = -1;
+    }
 }
 
 // ---------------------------------------------------------------------------

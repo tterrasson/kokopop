@@ -183,3 +183,17 @@ TEST_CASE("async_server_does_not_unload_the_model_under_a_handler") {
     server.stop();
     server.join();
 }
+
+TEST_CASE("async_server_stops_promptly_and_frees_its_port") {
+    const int port = find_free_port();
+    const auto start = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        kokopop::AsyncHttpServer server;
+        server.set_idle_unload(3600, [] { return true; }, [] {});
+        REQUIRE(server.start("127.0.0.1", port));
+        server.stop();
+        server.join();
+    }
+    // Each used to last until the 100 ms poll() timeout.
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(1));
+}
