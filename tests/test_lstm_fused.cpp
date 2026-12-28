@@ -1,5 +1,8 @@
 #include "test_helpers.h"
 #include "arch/kokoro/lstm_fused.h"
+#ifdef KOKOPOP_HAS_METAL
+#include "backend/metal_lstm.h"
+#endif
 
 #include <algorithm>
 #include <cmath>
@@ -54,7 +57,7 @@ void lstm_reference(
     }
 }
 
-void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse) {
+void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse, void * metal_kernel = nullptr) {
     const int64_t h4 = 4 * hidden;
     std::vector<float> pre_gates(static_cast<size_t>(h4 * n_steps));
     std::vector<float> w_hh(static_cast<size_t>(h4 * hidden));
@@ -94,8 +97,8 @@ void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse) {
             n_steps,
             reverse ? 1 : 0,
         },
-        nullptr,
-        nullptr,
+        metal_kernel,
+        "never preloaded",
     };
 
     kokopop::lstm_fused_callback(out, nullptr, pre, 0, 1, &op_params);
@@ -119,3 +122,17 @@ TEST_CASE("lstm_fused_matches_scalar_reference_forward") {
 TEST_CASE("lstm_fused_matches_scalar_reference_reverse") {
     run_lstm_fused_case(33, 9, true);
 }
+
+#ifdef KOKOPOP_HAS_METAL
+TEST_CASE("lstm_fused_falls_back_to_the_cpu_when_metal_does_not_run") {
+    using namespace kokopop;
+    MetalLstmKernelState * kernel = metal_lstm_create();
+    if (kernel == nullptr) {
+        MESSAGE("skipped: no Metal device");
+        return;
+    }
+    // The kernel holds no weights under this name, so it reports a failure.
+    run_lstm_fused_case(256, 5, false, kernel);
+    metal_lstm_destroy(kernel);
+}
+#endif

@@ -430,6 +430,7 @@ struct MetalGeneratorResblockParams {
     const void * weights    = nullptr;  // const GeneratorResblockWeights *
     int          kernel_size = 3;
     int64_t      style_dim   = 0;
+    bool         failed      = false;    // set by the callback, read after compute
 };
 
 // Params for the fused per-stage generator custom-op. One callback runs:
@@ -469,6 +470,8 @@ struct MetalGeneratorStageParams {
 
     // Style dim (read from any cached gamma weight).
     int64_t             style_dim = 0;
+
+    bool                failed = false;  // set by the callback, read after compute
 };
 
 // Factory: creates a CPU backend (always available).

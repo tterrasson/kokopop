@@ -364,10 +364,11 @@ static bool fill_harmonic_stft(
 #ifdef KOKOPOP_HAS_METAL
     if (model.backend != nullptr) {
         if (auto * stft = static_cast<MetalStftState *>(model.backend->metal_stft_kernel())) {
-            metal_stft_compute(stft, source.data(), har_data.data(),
-                            static_cast<int>(n_samples),
-                            static_cast<int>(target_frames));
-            return true;
+            if (metal_stft_compute(stft, source.data(), har_data.data(),
+                                   static_cast<int>(n_samples),
+                                   static_cast<int>(target_frames))) {
+                return true;
+            }
         }
     }
 #endif
@@ -468,10 +469,11 @@ static bool cpu_istft_data(KokoroArch & model, const float * post_data, int64_t 
     if (model.backend != nullptr) {
         if (auto * stft = static_cast<MetalStftState *>(model.backend->metal_stft_kernel())) {
             out.resize(out_len);
-            metal_istft_compute(stft, post_data, out.data(),
-                                static_cast<int>(n_frames),
-                                static_cast<int>(out_len));
-            return !out.empty();
+            if (metal_istft_compute(stft, post_data, out.data(),
+                                    static_cast<int>(n_frames),
+                                    static_cast<int>(out_len))) {
+                return true;
+            }
         }
     }
 #endif
@@ -797,9 +799,9 @@ bool ggml_generator(
             ggml_free(ctx);
             return false;
         }
-        // Anchor the stage 1 output as the graph's terminal tensor — the GPU
-        // path reads it directly via the cross-stage cache.
-        stage1_out_tap = ggml_cont(ctx, x);
+        // Anchor the stage 1 output as the graph's terminal tensor. Not a copy:
+        // the cross-stage cache recognises it by address.
+        stage1_out_tap = x;
         ggml_set_name(stage1_out_tap, "kokopop_generator_stage1_out");
         ggml_set_output(stage1_out_tap);
     } else {
@@ -892,17 +894,30 @@ bool ggml_generator(
     }
 
 #ifdef KOKOPOP_HAS_METAL
+    // A custom op cannot fail its graph: the vocoder ones report through their
+    // params, and their output is undefined when they do.
+    const auto failed = [](const auto & params) { return params.failed; };
+    if (std::any_of(model.metal_vocoder_stage_params.begin(), model.metal_vocoder_stage_params.end(), failed) ||
+        std::any_of(model.metal_vocoder_resblock_params.begin(), model.metal_vocoder_resblock_params.end(), failed)) {
+        ggml_free(ctx);
+        error = "Metal vocoder stage failed";
+        return false;
+    }
+
     if (use_fused_post_istft) {
-        // Download stage 1 output (the cross-stage cache leaves a GPU-resident
-        // copy for the fused post-istft call) and run the fused post_conv +
-        // iSTFT chain on GPU. On failure, fall back to the CPU post_conv +
-        // iSTFT path by emulating it here.
+        // Run the fused post_conv + iSTFT chain on GPU. Stage 1 left its output
+        // there, and the cross-stage cache finds it from the host address the
+        // stage op wrote to, which saves uploading several MiB again.
         const int64_t T_in  = stage1_out_tap->ne[0];
         const int64_t IC_in = stage1_out_tap->ne[1];
-        std::vector<float> & x_data = model.tmp_post_f32;
-        const size_t x_n = static_cast<size_t>(T_in * IC_in);
-        if (x_data.size() < x_n) x_data.resize(x_n);
-        model.backend->tensor_get(stage1_out_tap, x_data.data(), 0, x_n * sizeof(float));
+        const float * x_data = static_cast<const float *>(stage1_out_tap->data);
+        if (!ggml_backend_buffer_is_host(stage1_out_tap->buffer) || !ggml_is_contiguous(stage1_out_tap)) {
+            std::vector<float> & host = model.tmp_post_f32;
+            const size_t x_n = static_cast<size_t>(T_in * IC_in);
+            if (host.size() < x_n) host.resize(x_n);
+            model.backend->tensor_get(stage1_out_tap, host.data(), 0, x_n * sizeof(float));
+            x_data = host.data();
+        }
 
         constexpr int n_fft = KOKOPOP_STFT_N;
         constexpr int hop   = KOKOPOP_STFT_HOP;
@@ -911,7 +926,7 @@ bool ggml_generator(
         audio.resize(static_cast<size_t>(out_len));
 
         if (metal_vocoder_run_post_istft(metal_vocoder,
-                                         x_data.data(), T_in, IC_in,
+                                         x_data, T_in, IC_in,
                                          post_w_tensor, post_b_tensor,
                                          static_cast<int>(T_in),
                                          static_cast<int>(out_len),

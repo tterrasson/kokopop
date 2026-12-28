@@ -204,8 +204,9 @@ static void metal_generator_resblock_callback(
 ) {
     if (ith != 0) return;
 
-    const auto * p = static_cast<const MetalGeneratorResblockParams *>(userdata);
-    if (p == nullptr || p->kernel == nullptr || p->weights == nullptr) {
+    auto * p = static_cast<MetalGeneratorResblockParams *>(userdata);
+    if (p->kernel == nullptr || p->weights == nullptr) {
+        p->failed = true;
         return;
     }
 
@@ -250,7 +251,8 @@ static void metal_generator_resblock_callback(
     float       * out_data = static_cast<float *>(dst->data);
 
     if (!metal_vocoder_run_generator_resblocks(kernel, x_data, out_data, T, IC, projs.data(), iters)) {
-        std::fprintf(stderr, "[metal_vocoder] generator_resblock GPU call failed — output undefined\n");
+        std::fprintf(stderr, "[metal_vocoder] generator_resblock GPU call failed\n");
+        p->failed = true;
     }
 }
 
@@ -297,10 +299,11 @@ static void metal_generator_stage_callback(
 ) {
     if (ith != 0) return;
 
-    const auto * p = static_cast<const MetalGeneratorStageParams *>(userdata);
-    if (p == nullptr || p->kernel == nullptr || p->har_t == nullptr ||
+    auto * p = static_cast<MetalGeneratorStageParams *>(userdata);
+    if (p->kernel == nullptr || p->har_t == nullptr ||
         p->noise_resblock == nullptr) {
         std::fprintf(stderr, "[metal_vocoder] stage callback: missing params\n");
+        p->failed = true;
         return;
     }
 
@@ -314,6 +317,7 @@ static void metal_generator_stage_callback(
     };
     if (w_main[0] == nullptr || w_main[1] == nullptr || w_main[2] == nullptr) {
         std::fprintf(stderr, "[metal_vocoder] stage callback: missing main resblock weights\n");
+        p->failed = true;
         return;
     }
 
@@ -363,7 +367,8 @@ static void metal_generator_stage_callback(
             p->noise_conv_w, p->noise_conv_b,
             p->up_w, p->up_b,
             noise_iters, main_iters)) {
-        std::fprintf(stderr, "[metal_vocoder] stage GPU call failed — output undefined\n");
+        std::fprintf(stderr, "[metal_vocoder] stage GPU call failed\n");
+        p->failed = true;
     }
 }
 #endif // KOKOPOP_HAS_METAL

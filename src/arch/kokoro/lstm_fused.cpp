@@ -361,7 +361,9 @@ void lstm_fused_callback(
         GGML_ASSERT(tensor_is_f32_2d_contiguous(pre_gates, 4 * p->opencl.hidden, p->opencl.n_steps));
         GGML_ASSERT(tensor_is_f32_2d_contiguous(dst, p->opencl.hidden, p->opencl.n_steps));
 
-        metal_lstm_run(
+        // The weights are in host memory as well: when the GPU does not run it,
+        // the CPU does.
+        if (metal_lstm_run(
             static_cast<MetalLstmKernelState *>(p->metal_kernel),
             p->whh_key,
             static_cast<const float *>(pre_gates->data),
@@ -369,8 +371,9 @@ void lstm_fused_callback(
             static_cast<float *>(dst->data),
             static_cast<int>(p->opencl.hidden),
             static_cast<int>(p->opencl.n_steps),
-            p->opencl.reverse != 0);
-        return;
+            p->opencl.reverse != 0)) {
+            return;
+        }
     }
 #endif
 
