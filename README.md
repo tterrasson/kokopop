@@ -530,7 +530,7 @@ interpret a raw PCM stream.
 
 **Response formats:**
 
-- **PCM** (`format: pcm`): Raw float32 big-endian or native-endian PCM stream with `Transfer-Encoding: chunked` and `Content-Type: audio/pcm-f32le`
+- **PCM** (`format: pcm`): Raw native-endian float32 PCM stream with `Transfer-Encoding: chunked` and `Content-Type: application/octet-stream`
 - **WAV** (`format: wav`): Complete WAV file returned as a single response (server accumulates all chunks)
 - **Ogg/Opus** (`format: ogg`): Ogg/Opus stream with `Transfer-Encoding: chunked` and `Content-Type: audio/ogg`
 
