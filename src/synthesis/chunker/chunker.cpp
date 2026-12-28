@@ -1,5 +1,6 @@
 #include "chunker.h"
 
+#include "core/utf8.h"
 #include "synthesis/chunker/text_normalizer.h"
 #include "synthesis/chunker/text_splitter.h"
 
@@ -379,20 +380,14 @@ std::vector<Chunk> rebalance_tiny_chunks(std::vector<Chunk> chunks, const ChunkC
     return result;
 }
 
-/// Steps 1 to 3 for one styled segment, appending to `units`.
+/// Steps 2 and 3 for one paragraph, appending to `units`.
 ///
-/// `units` is the whole request's list, not the segment's: the first-chunk
+/// `units` is the whole request's list, not the paragraph's: the first-chunk
 /// budget bounds time to first audio, which is a property of the request.
-void prepare_segment_units(const StyledSegment & segment, const ChunkConfig & config,
-                           const Frontend & fe, std::vector<Unit> & units,
-                           std::string & error) {
-    std::string normalized = normalize_text(segment.text);
-    // Leading, consecutive and trailing tags can leave no text to speak.
-    if (normalized.find_first_not_of(" \t\r\n\f\v") == std::string::npos) {
-        return;
-    }
-    normalized = ensure_terminal_sentence_boundary(std::move(normalized));
-    for (const auto & candidate : split_into_candidate_units(normalized)) {
+void prepare_paragraph_units(const std::string & text, const std::string & style,
+                             const ChunkConfig & config, const Frontend & fe,
+                             std::vector<Unit> & units, std::string & error) {
+    for (const auto & candidate : split_into_candidate_units(text)) {
         // The placeholders only had to survive sentence splitting: from here on
         // the text is spoken, and "<DECIMAL_DOT>" would be read out loud.
         const std::string raw = restore_protected(candidate);
@@ -432,8 +427,28 @@ void prepare_segment_units(const StyledSegment & segment, const ChunkConfig & co
                 }
                 continue;
             }
-            unit.style = segment.style;
+            unit.style = style;
             units.push_back(std::move(unit));
+        }
+    }
+}
+
+/// Steps 1 to 3 for one styled segment, appending to `units`.
+void prepare_segment_units(const StyledSegment & segment, const ChunkConfig & config,
+                           const Frontend & fe, std::vector<Unit> & units,
+                           std::string & error) {
+    // One paragraph at a time: the splitter trims its units, so the blank line
+    // that sets the longest pause has to be read here.
+    for (const std::string & paragraph : split_paragraphs(normalize_text(segment.text))) {
+        const std::string body = trim_ascii(paragraph);
+        // Leading, consecutive and trailing tags can leave no text to speak.
+        if (body.empty()) {
+            continue;
+        }
+        prepare_paragraph_units(ensure_terminal_sentence_boundary(body), segment.style,
+                                config, fe, units, error);
+        if (!units.empty() && ends_with(paragraph, "\n\n")) {
+            units.back().boundary_after = Boundary::Paragraph;
         }
     }
 }

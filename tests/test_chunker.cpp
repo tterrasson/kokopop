@@ -390,3 +390,35 @@ TEST_CASE("chunk_text_never_hands_dot_placeholders_to_the_phonemizer") {
     REQUIRE_EQ(chunks.size(), 1u);
     CHECK_EQ(chunks.front().boundary_after, kokopop::Boundary::Sentence);
 }
+
+TEST_CASE("prepare_chunk_units_marks_paragraph_ends") {
+    // The splitter trims its units, which used to lose the blank line: every
+    // paragraph pause came out as a sentence pause.
+    auto phonemize = [](const std::string & text, std::string & phonemes, std::string &) {
+        phonemes = text;
+        return true;
+    };
+    auto tokenize = [](const std::string & phonemes, std::vector<uint32_t> & ids,
+                       std::string &) {
+        ids.assign(phonemes.size(), 1);
+        return true;
+    };
+
+    std::string error;
+    auto cfg = kokopop::make_adaptative_config();
+    auto units = kokopop::prepare_chunk_units(
+        "A title\r\n\r\nOne. Two.\n\n\n\nLast line.", cfg, phonemize, tokenize, {}, error);
+    REQUIRE_EQ(units.size(), 4u);
+    // An unpunctuated paragraph is still a sentence of its own.
+    CHECK_EQ(units[0].text, std::string("A title."));
+    CHECK_EQ(units[0].boundary_after, kokopop::Boundary::Paragraph);
+    CHECK_EQ(units[1].boundary_after, kokopop::Boundary::Sentence);
+    CHECK_EQ(units[2].text, std::string("Two."));
+    CHECK_EQ(units[2].boundary_after, kokopop::Boundary::Paragraph);
+    CHECK_EQ(units[3].boundary_after, kokopop::Boundary::Sentence);
+
+    // And it reaches the chunk that ends there, which is where the pause is.
+    size_t next = 0;
+    auto chunk = kokopop::build_adaptative_chunk(units, next, cfg, 32, true, tokenize, error);
+    CHECK_EQ(chunk.boundary_after, kokopop::Boundary::Paragraph);
+}
