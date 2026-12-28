@@ -178,18 +178,16 @@ bool copy_voice_style_row(
 
 } // anonymous namespace
 
-int duration_to_frames(float value) {
-    if (!std::isfinite(value)) {
-        return 1;
-    }
-    return std::clamp(static_cast<int>(std::lrint(value)), 1, 50);
-}
-
 int duration_to_frames(float value, float speed) {
     if (!std::isfinite(speed) || speed <= 0.0f) {
         speed = 1.0f;
     }
-    return duration_to_frames(value / speed);
+    const float frames = value / speed;
+    if (std::isnan(frames)) {
+        return 1;
+    }
+    // Clamped as a float: lrint of an out-of-range value is unspecified.
+    return static_cast<int>(std::lrint(std::clamp(frames, 1.0f, static_cast<float>(KOKORO_MAX_FRAMES))));
 }
 
 // ---------------------------------------------------------------------------
@@ -581,12 +579,18 @@ bool run_kokoro_generation_probe(
         return false;
     }
 
+    if (total_frames > KOKORO_MAX_FRAMES) {
+        error = "the requested speed makes this chunk too long: " + std::to_string(total_frames) +
+                " frames, at most " + std::to_string(KOKORO_MAX_FRAMES);
+        return false;
+    }
+
     if (total_frames > 8192) {
         std::fprintf(
             stderr,
             "[kokopop] WARNING: large chunk (%lld frames, ~%.1fs audio), may use significant RAM\n",
             static_cast<long long>(total_frames),
-            static_cast<double>(total_frames) * 300.0 / static_cast<double>(KOKOPOP_SAMPLE_RATE));
+            static_cast<double>(total_frames) * KOKORO_FRAME_SAMPLES / static_cast<double>(KOKOPOP_SAMPLE_RATE));
     }
 
     ggml_tensor * shared_w = model.cached_tensor("kokopop.predictor.shared.weight_ih_l0.0");

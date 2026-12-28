@@ -51,6 +51,25 @@ TEST_CASE("reflect_index_matches_torch_reflect_padding") {
     }
 }
 
+TEST_CASE("duration_to_frames_scales_long_tokens_at_slow_speeds") {
+    CHECK_EQ(kokopop::duration_to_frames(14.0f, 1.0f), 14);
+    CHECK_EQ(kokopop::duration_to_frames(14.0f, 0.25f), 56);
+    CHECK_EQ(kokopop::duration_to_frames(50.0f, 0.5f), 100);
+    CHECK_EQ(kokopop::duration_to_frames(14.0f, 2.0f), 7);
+}
+
+TEST_CASE("duration_to_frames_stays_in_range") {
+    const float inf = std::numeric_limits<float>::infinity();
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    CHECK_EQ(kokopop::duration_to_frames(0.2f, 1.0f), 1);
+    CHECK_EQ(kokopop::duration_to_frames(0.2f, 4.0f), 1);
+    CHECK_EQ(kokopop::duration_to_frames(nan, 1.0f), 1);
+    CHECK_EQ(kokopop::duration_to_frames(-inf, 1.0f), 1);
+    CHECK_EQ(kokopop::duration_to_frames(5.0f, 0.0f), 5);
+    CHECK_EQ(kokopop::duration_to_frames(5.0f, nan), 5);
+    CHECK_EQ(kokopop::duration_to_frames(50.0f, 1e-30f), kokopop::KOKORO_MAX_FRAMES);
+}
+
 TEST_CASE("stft_buffers_grow_monotonically") {
     auto model = make_stft_test_model();
     // The STFT buffer fields start empty.

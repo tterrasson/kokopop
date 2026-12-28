@@ -36,6 +36,19 @@ struct KokoroGenerationProbe {
 
 ggml_tensor * require_tensor(KokoroArch & model, const char * name, std::string & error);
 
+/// Audio samples per duration frame (25 ms).
+inline constexpr int KOKORO_FRAME_SAMPLES = 600;
+
+/// Longest generation accepted, in frames: a full chunk (510 tokens and the
+/// two boundary ones) with every token at the 50 frames the duration head can
+/// express at speed 1.
+inline constexpr int KOKORO_MAX_FRAMES = 512 * 50;
+
+/// Frames a token lasts once its predicted duration is scaled by the speed, at
+/// least one. The duration head bounds the prediction itself, so slowing speech
+/// down stretches long tokens as much as short ones.
+int duration_to_frames(float value, float speed);
+
 /// Index of sample i of a signal of n samples extended by reflection about its
 /// end points, as torch.stft(center=True) pads: x[2] x[1] | x[0] x[1] x[2] ...
 /// Out of [0, n) when i lies further than n - 1 samples outside the signal.

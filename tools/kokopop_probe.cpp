@@ -282,11 +282,7 @@ int main(int argc, char ** argv) {
     std::vector<int> rounded_durations;
     rounded_durations.reserve(frontend.durations.size());
     for (float duration : frontend.durations) {
-        if (!std::isfinite(duration)) {
-            rounded_durations.push_back(1);
-        } else {
-            rounded_durations.push_back(std::clamp(static_cast<int>(std::lrint(duration)), 1, 50));
-        }
+        rounded_durations.push_back(kokopop::duration_to_frames(duration, 1.0f));
     }
 
     const Stats f0_stats = stats(gen.f0);

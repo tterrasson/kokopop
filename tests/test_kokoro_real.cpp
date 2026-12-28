@@ -360,6 +360,11 @@ TEST_CASE("real_model_speed_affects_duration") {
     const double ratio = static_cast<double>(gen_slow.n_frames) / static_cast<double>(gen_fast.n_frames);
     CHECK(ratio > 2.0);
     CHECK(ratio < 8.0);
+
+    // An absurd speed is an error, not an allocation of hours of audio.
+    kokopop::KokoroGenerationProbe gen_absurd;
+    CHECK_FALSE(kokopop::run_kokoro_generation_probe(*model, ids, "af_heart", 1e-4f, frontend, gen_absurd, error));
+    CHECK(error.find("speed") != std::string::npos);
 }
 
 TEST_CASE("real_model_multiple_voices") {
