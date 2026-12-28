@@ -112,3 +112,25 @@ TEST_CASE("async_server_accepts_the_documented_format_names") {
     server.stop();
     server.join();
 }
+
+TEST_CASE("async_server_reports_a_synthesis_failure") {
+    // The head used to go out before any synthesis, so a request that failed
+    // outright still read as a complete, empty 200.
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    kokopop::SynthesisScheduler scheduler(*model);
+    kokopop::AsyncHttpServer server;
+    server.set_model(model.get());
+    server.set_scheduler(scheduler);
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+    for (const char * format : {"pcm", "wav"}) {
+        const std::string response = http_roundtrip(
+            port, tts_request(std::string(R"({"text":"Hello.","voice":"nobody","format":")") +
+                              format + "\"}"));
+        CAPTURE(response);
+        CHECK(response.find("HTTP/1.1 500") == 0);
+        CHECK(response.find("nobody") != std::string::npos);
+    }
+    server.stop();
+    server.join();
+}

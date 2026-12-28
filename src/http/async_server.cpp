@@ -409,7 +409,8 @@ void AsyncHttpServer::_event_loop() {
                    conn.req_ctx->try_pop(chunk)) {
                 if (conn.stream_encoder) {
                     std::vector<char> encoded;
-                    if (!conn.stream_encoder->write(std::move(chunk), is_terminal, encoded)) {
+                    if (!_start_stream(fd, conn) ||
+                        !conn.stream_encoder->write(std::move(chunk), is_terminal, encoded)) {
                         encoder_failed = true;
                         break;
                     }
@@ -421,37 +422,38 @@ void AsyncHttpServer::_event_loop() {
                     acc.insert(acc.end(), chunk.samples.begin(), chunk.samples.end());
                 }
             }
+            if (!encoder_failed && !(is_terminal && conn.write_buffer.empty())) continue;
+
+            if (!encoder_failed && rs == RequestContext::State::DONE) {
+                if (!conn.stream_encoder) {
+                    _send_wav_response(conn);
+                    continue;
+                }
+                std::vector<char> tail;
+                if (_start_stream(fd, conn) && conn.stream_encoder->finish(true, tail)) {
+                    if (!tail.empty()) {
+                        _send_http_chunk(fd, conn, tail);
+                    }
+                    _send_final_chunk(fd, conn);
+                    continue;
+                }
+                encoder_failed = true;
+            }
+
             if (encoder_failed) {
+                std::fprintf(stderr, "[http] audio encoder failed\n");
+                conn.req_ctx->cancelled.store(true);
+            }
+            if (conn.stream_started) {
                 // Headers are already sent, so the only way to signal the
                 // failure is a truncated chunked stream: close without the
                 // terminal chunk.
-                std::fprintf(stderr, "[http] audio encoder failed mid-stream\n");
                 fds_to_close.push_back(fd);
-                continue;
-            }
-
-            if (is_terminal && conn.write_buffer.empty()) {
-                if (conn.stream_encoder) {
-                    std::vector<char> tail;
-                    if (!conn.stream_encoder->finish(rs == RequestContext::State::DONE, tail)) {
-                        std::fprintf(stderr, "[http] audio encoder failed at end of stream\n");
-                        fds_to_close.push_back(fd);
-                    } else {
-                        if (!tail.empty()) {
-                            _send_http_chunk(fd, conn, tail);
-                        }
-                        _send_final_chunk(fd, conn);
-                        if (rs == RequestContext::State::CANCELLED) {
-                            fds_to_close.push_back(fd);
-                        }
-                    }
-                } else if (rs == RequestContext::State::DONE) {
-                    _send_wav_response(conn);
-                } else {
-                    const std::string & msg = conn.req_ctx->error;
-                    _send_error(conn, 500, "Internal Server Error",
-                                json_error(msg.empty() ? "synthesis failed" : msg));
-                }
+            } else {
+                const std::string msg = encoder_failed ? "audio encoder failed"
+                                                       : conn.req_ctx->error;
+                _send_error(conn, 500, "Internal Server Error",
+                            json_error(msg.empty() ? "synthesis failed" : msg));
             }
         }
         for (int fd : fds_to_close) {
@@ -528,7 +530,7 @@ void AsyncHttpServer::_process_pending_requests(int fd, Connection & conn) {
         conn.keep_alive = parsed.keep_alive;
         conn.close_after_write = !parsed.keep_alive;
         conn.state = Connection::STATE_PROCESSING;
-        _dispatch_request(fd, conn);
+        _dispatch_request(conn);
         if (_connections.find(fd) == _connections.end()) return;
         if (conn.state != Connection::STATE_READING_HEADERS) return;
     }
@@ -560,7 +562,7 @@ void AsyncHttpServer::_handle_connection_write(int fd, Connection & conn) {
 // Request dispatch
 // ---------------------------------------------------------------------------
 
-void AsyncHttpServer::_dispatch_request(int fd, Connection & conn) {
+void AsyncHttpServer::_dispatch_request(Connection & conn) {
     HttpRequest & req = conn.request;
 
     // ---- /tts: submit to scheduler, streaming response ----
@@ -803,7 +805,7 @@ void AsyncHttpServer::_dispatch_request(int fd, Connection & conn) {
             chunk_cfg_override, has_chunk_cfg_override, diffusion,
             has_noise_seed, noise_seed, style);
 
-        _send_streaming_response(fd, conn, ctx);
+        _send_streaming_response(conn, ctx);
         return;
     }
 
@@ -854,7 +856,7 @@ void AsyncHttpServer::_send_response(Connection & conn,
     conn.state = Connection::STATE_WRITING;
 }
 
-void AsyncHttpServer::_send_streaming_response(int fd, Connection & conn,
+void AsyncHttpServer::_send_streaming_response(Connection & conn,
                                                 std::shared_ptr<RequestContext> ctx) {
     conn.req_ctx = std::move(ctx);
     conn.was_streaming = true;
@@ -868,22 +870,23 @@ void AsyncHttpServer::_send_streaming_response(int fd, Connection & conn,
         conn.stream_encoder = make_http_audio_stream_encoder(
             fmt, conn.req_ctx->sample_rate, conn.req_ctx->ogg_prebuffer_chunks);
         assert(conn.stream_encoder && "encoder should be available — checked by http_audio_format_available");
-        std::vector<char> initial;
-        if (!conn.stream_encoder->start(initial)) {
-            conn.stream_encoder.reset();
-            conn.req_ctx->cancelled.store(true);
-            conn.req_ctx.reset();
-            _send_error(conn, 500, "Internal Server Error",
-                        json_error("audio encoder failed to start"));
-            return;
-        }
-        conn.write_buffer = build_streaming_response_head(conn.stream_encoder->content_type());
-        if (!initial.empty()) {
-            _send_http_chunk(fd, conn, initial);
-        }
     }
-    // WAV mode: no headers yet — they are sent with the complete file in _send_wav_response
+    // No headers yet: _start_stream sends them with the first audio, or
+    // _send_wav_response with the complete file. Until then a synthesis
+    // failure can still be answered with an error status.
     conn.state = Connection::STATE_STREAMING;
+}
+
+bool AsyncHttpServer::_start_stream(int fd, Connection & conn) {
+    if (conn.stream_started) return true;
+    std::vector<char> initial;
+    if (!conn.stream_encoder->start(initial)) return false;
+    conn.stream_started = true;
+    conn.write_buffer = build_streaming_response_head(conn.stream_encoder->content_type());
+    if (!initial.empty()) {
+        _send_http_chunk(fd, conn, initial);
+    }
+    return true;
 }
 
 void AsyncHttpServer::_send_wav_response(Connection & conn) {

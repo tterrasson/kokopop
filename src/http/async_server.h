@@ -136,6 +136,7 @@ private:
         bool close_after_write = false;
         std::shared_ptr<RequestContext> req_ctx{nullptr};
         std::unique_ptr<HttpAudioStreamEncoder> stream_encoder;
+        bool stream_started = false; // response head written
         std::string write_buffer;
         bool was_streaming = false; // set on streaming start, used to update _active_streams on close
 
@@ -154,12 +155,13 @@ private:
     void _handle_connection_read(int fd, Connection & conn);
     void _handle_connection_write(int fd, Connection & conn);
     void _process_pending_requests(int fd, Connection & conn);
-    void _dispatch_request(int fd, Connection & conn);
+    void _dispatch_request(Connection & conn);
     void _send_response(Connection & conn, const HttpResponse & res);
     void _send_http_chunk(int fd, Connection & conn, const std::vector<char> & data);
     void _send_final_chunk(int fd, Connection & conn);
-    void _send_streaming_response(int fd, Connection & conn,
+    void _send_streaming_response(Connection & conn,
                                    std::shared_ptr<RequestContext> ctx);
+    bool _start_stream(int fd, Connection & conn);
     void _send_wav_response(Connection & conn);
     void _send_error(Connection & conn, int status_code,
                      const std::string & status_text,

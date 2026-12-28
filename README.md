@@ -541,6 +541,7 @@ interpret a raw PCM stream.
 | `400 Bad Request` | Invalid JSON, missing fields, unknown mode/format |
 | `405 Method Not Allowed` | Wrong HTTP method on `/tts` (POST required) |
 | `413 Payload Too Large` | Text exceeds 100,000 characters |
+| `500 Internal Server Error` | Synthesis failed before any audio was sent (e.g. unknown voice). A failure after that closes a streamed response without its terminal chunk |
 | `501 Not Implemented` | Ogg/Opus not available in this build |
 | `503 Service Unavailable` | Model unloaded (idle timeout) and reload failed; or scheduler not configured |
 
