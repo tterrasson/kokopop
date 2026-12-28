@@ -34,20 +34,28 @@ ggml_context * sano_graph_context(ScratchArena & arena, size_t bytes,
 
 /// conv1d with "same" padding semantics applied by the caller.
 ///
-/// `weight` is `[in_ch * kernel, out_ch]`, `x` is `[T, in_ch]`, the result is
-/// `[out_length, out_ch]`. Bias is not added here; use `sano_add_channel_bias`.
+/// `weight` is `[in_ch * kernel, out_ch]`, `bias` is `[out_ch]`, `x` is
+/// `[T, in_ch]`, the result is `[out_length, out_ch]`.
 ///
 /// The im2col buffer is materialised in F32 rather than ggml_conv_1d's F16:
 /// these models are small enough that the extra bandwidth is invisible, and
 /// the F32 voices are gated at an error tolerance F16 activations would eat on
 /// their own.
 ggml_tensor * sano_conv1d(ggml_context * ctx, ggml_tensor * weight,
-                          ggml_tensor * x, int64_t in_ch, int kernel,
-                          int padding, int dilation);
+                          ggml_tensor * bias, ggml_tensor * x, int64_t in_ch,
+                          int kernel, int padding, int dilation);
 
-/// Depthwise conv1d, `weight` `[K, C]`, `x` `[T, C]`, result `[T, C]`.
-ggml_tensor * sano_conv1d_dw(ggml_context * ctx, ggml_tensor * weight,
-                             ggml_tensor * x, int kernel, int padding);
+/// The same convolution left in the `[out_ch, out_length]` layout it is
+/// computed in, for callers that go on per frame.
+ggml_tensor * sano_conv1d_ct(ggml_context * ctx, ggml_tensor * weight,
+                             ggml_tensor * bias, ggml_tensor * x, int64_t in_ch,
+                             int kernel, int padding, int dilation);
+
+/// Depthwise conv1d, `weight` `[K, C]`, `bias` `[C]`, `x` `[T, C]`, result
+/// `[C, T]`.
+ggml_tensor * sano_conv1d_dw_ct(ggml_context * ctx, ggml_tensor * weight,
+                                ggml_tensor * bias, ggml_tensor * x, int kernel,
+                                int padding);
 
 /// ConvTranspose1d with PyTorch's symmetric `padding`, `weight` `[K, OC, IC]`,
 /// `x` `[T, IC]`, result `[(T - 1) * stride - 2 * padding + K, OC]`.

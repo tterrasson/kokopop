@@ -32,9 +32,9 @@ ggml_context * sano_graph_context(ScratchArena & arena, size_t bytes,
     return ctx;
 }
 
-ggml_tensor * sano_conv1d(ggml_context * ctx, ggml_tensor * weight,
-                          ggml_tensor * x, int64_t in_ch, int kernel,
-                          int padding, int dilation) {
+ggml_tensor * sano_conv1d_ct(ggml_context * ctx, ggml_tensor * weight,
+                             ggml_tensor * bias, ggml_tensor * x, int64_t in_ch,
+                             int kernel, int padding, int dilation) {
     const int64_t out_ch = weight->ne[1];
 
     // im2col only reads the shape and type of its first argument, so a proxy
@@ -52,11 +52,23 @@ ggml_tensor * sano_conv1d(ggml_context * ctx, ggml_tensor * weight,
     ggml_tensor * out  = ggml_mul_mat(ctx, weight, flat);   // [out_ch, out_len]
     ggml_prec_set_acc(out, GGML_PREC_F32);
 
+    // Channels are contiguous here, so the bias is one vector add per frame.
+    // Past the transpose it would broadcast along ne[0], which ggml's CPU
+    // kernel does one element at a time.
+    return ggml_add(ctx, out, bias);
+}
+
+ggml_tensor * sano_conv1d(ggml_context * ctx, ggml_tensor * weight,
+                          ggml_tensor * bias, ggml_tensor * x, int64_t in_ch,
+                          int kernel, int padding, int dilation) {
+    ggml_tensor * out = sano_conv1d_ct(ctx, weight, bias, x, in_ch, kernel,
+                                       padding, dilation);
     return ggml_cont(ctx, ggml_transpose(ctx, out));        // [out_len, out_ch]
 }
 
-ggml_tensor * sano_conv1d_dw(ggml_context * ctx, ggml_tensor * weight,
-                             ggml_tensor * x, int kernel, int padding) {
+ggml_tensor * sano_conv1d_dw_ct(ggml_context * ctx, ggml_tensor * weight,
+                                ggml_tensor * bias, ggml_tensor * x, int kernel,
+                                int padding) {
     const int64_t channels = weight->ne[1];
 
     ggml_tensor * kernel3d = ggml_reshape_3d(ctx, weight, kernel, 1, channels);
@@ -67,7 +79,8 @@ ggml_tensor * sano_conv1d_dw(ggml_context * ctx, ggml_tensor * weight,
     ggml_tensor * out = ggml_mul_mat(ctx, im2col, kernel3d);  // [out_len, 1, C]
     ggml_prec_set_acc(out, GGML_PREC_F32);
 
-    return ggml_cont(ctx, ggml_reshape_2d(ctx, out, out->ne[0], channels));
+    out = ggml_reshape_2d(ctx, out, out->ne[0], channels);
+    return ggml_add(ctx, ggml_cont(ctx, ggml_transpose(ctx, out)), bias);
 }
 
 ggml_tensor * sano_conv_transpose1d(ggml_context * ctx, ggml_tensor * weight,
@@ -114,14 +127,12 @@ ggml_tensor * sano_res_block(ggml_context * ctx, ggml_tensor * x,
     // `dilation * (kernel // 2)` on both sides.
     const int padding = dilation * (block.kernel / 2);
 
-    ggml_tensor * t = sano_conv1d(ctx, block.net0_w, x, channels, block.kernel,
-                                  padding, dilation);
-    t = sano_add_channel_bias(ctx, t, block.net0_b);
+    ggml_tensor * t = sano_conv1d(ctx, block.net0_w, block.net0_b, x, channels,
+                                  block.kernel, padding, dilation);
     t = ggml_silu(ctx, t);
 
-    ggml_tensor * u = sano_conv1d(ctx, block.net2_w, t, channels, block.kernel,
-                                  padding, dilation);
-    u = sano_add_channel_bias(ctx, u, block.net2_b);
+    ggml_tensor * u = sano_conv1d(ctx, block.net2_w, block.net2_b, t, channels,
+                                  block.kernel, padding, dilation);
 
     return ggml_add(ctx, x, ggml_scale(ctx, u, block.scale));
 }

@@ -25,27 +25,31 @@ namespace kokopop {
 
 namespace {
 
-/// One branch: `y2 = y1 + conv2(lrelu(y1)); y1 = x + conv1(lrelu(x))`.
+/// One branch: `y2 = y1 + conv2(lrelu(y1)); y1 = x + conv1(t)`, with
+/// `t = lrelu(x)` computed once for the whole bank.
 ggml_tensor * residual_branch(ggml_context * ctx, const Backend * backend,
-                              ggml_tensor * x, const SanoPiperBranch & branch,
-                              int64_t channels) {
-    ggml_tensor * t = sano_leaky_relu(ctx, backend, x, 0.1f);
-    ggml_tensor * u = sano_conv1d(ctx, branch.conv1_w, t, channels, branch.kernel,
-                                  branch.dilation1 * (branch.kernel / 2), branch.dilation1);
-    ggml_tensor * y1 = ggml_add(ctx, sano_add_channel_bias(ctx, u, branch.conv1_b), x);
+                              ggml_tensor * x, ggml_tensor * t,
+                              const SanoPiperBranch & branch, int64_t channels) {
+    ggml_tensor * u = sano_conv1d(ctx, branch.conv1_w, branch.conv1_b, t, channels,
+                                  branch.kernel, branch.dilation1 * (branch.kernel / 2),
+                                  branch.dilation1);
+    ggml_tensor * y1 = ggml_add(ctx, u, x);
 
     ggml_tensor * t2 = sano_leaky_relu(ctx, backend, y1, 0.1f);
-    ggml_tensor * u2 = sano_conv1d(ctx, branch.conv2_w, t2, channels, branch.kernel,
-                                   branch.dilation2 * (branch.kernel / 2), branch.dilation2);
-    return ggml_add(ctx, sano_add_channel_bias(ctx, u2, branch.conv2_b), y1);
+    ggml_tensor * u2 = sano_conv1d(ctx, branch.conv2_w, branch.conv2_b, t2, channels,
+                                   branch.kernel, branch.dilation2 * (branch.kernel / 2),
+                                   branch.dilation2);
+    return ggml_add(ctx, u2, y1);
 }
 
 ggml_tensor * residual_bank(ggml_context * ctx, const Backend * backend,
                             ggml_tensor * x, const SanoPiperStage & stage,
                             int64_t channels) {
+    ggml_tensor * activated = sano_leaky_relu(ctx, backend, x, 0.1f);
     ggml_tensor * sum = nullptr;
     for (const uint32_t index : stage.branches) {
-        ggml_tensor * branch = residual_branch(ctx, backend, x, stage.bank[index], channels);
+        ggml_tensor * branch = residual_branch(ctx, backend, x, activated,
+                                               stage.bank[index], channels);
         sum = sum == nullptr ? branch : ggml_add(ctx, sum, branch);
     }
     return ggml_scale(ctx, sum, 1.0f / static_cast<float>(stage.branches.size()));
@@ -57,25 +61,24 @@ ggml_tensor * post_filter(ggml_context * ctx, const Backend * backend,
     const int64_t channels = static_cast<int64_t>(w.post_filter_channels);
     const int kernel = static_cast<int>(w.post_filter_kernel);
 
-    ggml_tensor * r = sano_conv1d(ctx, w.post_filter_in_w, audio, 1, kernel, kernel / 2, 1);
-    r = sano_add_channel_bias(ctx, r, w.post_filter_in_b);
+    ggml_tensor * r = sano_conv1d(ctx, w.post_filter_in_w, w.post_filter_in_b, audio, 1,
+                                  kernel, kernel / 2, 1);
 
     for (const auto & unit : w.post_filter_units) {
         ggml_tensor * t = sano_leaky_relu(ctx, backend, r, 0.1f);
-        ggml_tensor * u = sano_conv1d(ctx, unit.conv1_w, t, channels, unit.kernel,
-                                      unit.dilation1 * (unit.kernel / 2), unit.dilation1);
-        u = sano_add_channel_bias(ctx, u, unit.conv1_b);
+        ggml_tensor * u = sano_conv1d(ctx, unit.conv1_w, unit.conv1_b, t, channels,
+                                      unit.kernel, unit.dilation1 * (unit.kernel / 2),
+                                      unit.dilation1);
 
         ggml_tensor * t2 = sano_leaky_relu(ctx, backend, u, 0.1f);
-        ggml_tensor * u2 = sano_conv1d(ctx, unit.conv2_w, t2, channels, unit.kernel,
-                                       unit.kernel / 2, 1);
-        u2 = sano_add_channel_bias(ctx, u2, unit.conv2_b);
+        ggml_tensor * u2 = sano_conv1d(ctx, unit.conv2_w, unit.conv2_b, t2, channels,
+                                       unit.kernel, unit.kernel / 2, 1);
 
         r = ggml_add(ctx, r, ggml_scale(ctx, u2, unit.scale));
     }
 
-    ggml_tensor * out = sano_conv1d(ctx, w.post_filter_out_w, r, channels, kernel, kernel / 2, 1);
-    out = sano_add_channel_bias(ctx, out, w.post_filter_out_b);
+    ggml_tensor * out = sano_conv1d(ctx, w.post_filter_out_w, w.post_filter_out_b, r, channels,
+                                    kernel, kernel / 2, 1);
 
     return ggml_tanh(ctx, ggml_add(ctx, audio, ggml_scale(ctx, out, w.post_filter_scale)));
 }
@@ -107,10 +110,9 @@ bool sano_run_piperlite(SanoArch & arch, const SanoVoice & voice,
     ggml_set_input(input);
 
     int64_t channels = static_cast<int64_t>(w.channels[0]);
-    ggml_tensor * x = sano_conv1d(ctx, w.pre_w, input, in_channels,
+    ggml_tensor * x = sano_conv1d(ctx, w.pre_w, w.pre_b, input, in_channels,
                                   static_cast<int>(w.pre_kernel),
                                   static_cast<int>(w.pre_kernel) / 2, 1);
-    x = sano_add_channel_bias(ctx, x, w.pre_b);
 
     for (size_t s = 0; s < w.stages.size(); ++s) {
         const SanoPiperStage & stage = w.stages[s];
@@ -122,9 +124,8 @@ bool sano_run_piperlite(SanoArch & arch, const SanoVoice & voice,
     }
 
     x = sano_leaky_relu(ctx, backend, x, 0.01f);
-    x = sano_conv1d(ctx, w.post_w, x, channels, static_cast<int>(w.post_kernel),
+    x = sano_conv1d(ctx, w.post_w, w.post_b, x, channels, static_cast<int>(w.post_kernel),
                     static_cast<int>(w.post_kernel) / 2, 1);
-    x = sano_add_channel_bias(ctx, x, w.post_b);
     x = ggml_tanh(ctx, x);
 
     if (w.post_filter_channels > 0) {

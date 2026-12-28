@@ -38,9 +38,7 @@ namespace {
 /// A 7-tap "same" convolution over `[T, C_in]`, returned in `[C_out, T]`.
 ggml_tensor * stem_conv(ggml_context * ctx, ggml_tensor * weight, ggml_tensor * bias,
                         ggml_tensor * x, int64_t in_ch, int kernel) {
-    ggml_tensor * out = sano_conv1d(ctx, weight, x, in_ch, kernel, kernel / 2, 1);
-    out = sano_add_channel_bias(ctx, out, bias);
-    return ggml_cont(ctx, ggml_transpose(ctx, out));
+    return sano_conv1d_ct(ctx, weight, bias, x, in_ch, kernel, kernel / 2, 1);
 }
 
 /// One ConvNeXt1D block on a `[C, T]` activation.
@@ -48,9 +46,7 @@ ggml_tensor * convnext_block(ggml_context * ctx, ggml_tensor * x,
                              const SanoVocosBlock & block, int dw_kernel) {
     // Depthwise is the one operator that wants time in ne[0].
     ggml_tensor * r = ggml_cont(ctx, ggml_transpose(ctx, x));
-    r = sano_conv1d_dw(ctx, block.dw_w, r, dw_kernel, dw_kernel / 2);
-    r = sano_add_channel_bias(ctx, r, block.dw_b);
-    r = ggml_cont(ctx, ggml_transpose(ctx, r));
+    r = sano_conv1d_dw_ct(ctx, block.dw_w, block.dw_b, r, dw_kernel, dw_kernel / 2);
 
     r = sano_layer_norm(ctx, r, block.norm_w, block.norm_b);
 
@@ -172,8 +168,8 @@ bool sano_run_vocos(SanoArch & arch, const SanoVoice & voice,
     magnitude = ggml_clamp(ctx, ggml_exp(ctx, magnitude), 0.0f, w.mag_clip);
     magnitude = ggml_mul(ctx, magnitude, mask_in);
 
-    ggml_tensor * real = ggml_cont(ctx, ggml_mul(ctx, magnitude, ggml_cos(ctx, phase)));
-    ggml_tensor * imag = ggml_cont(ctx, ggml_mul(ctx, magnitude, ggml_sin(ctx, phase)));
+    ggml_tensor * real = ggml_mul(ctx, magnitude, ggml_cos(ctx, phase));
+    ggml_tensor * imag = ggml_mul(ctx, magnitude, ggml_sin(ctx, phase));
     ggml_set_name(real, "sanotts_spectrum_real");
     ggml_set_name(imag, "sanotts_spectrum_imag");
     ggml_set_output(real);
