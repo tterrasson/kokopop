@@ -702,10 +702,7 @@ bool ggml_generator(
 
         x = graph_leaky_relu(ctx, model, x, 0.1f);
 
-        ggml_tensor * x_source = add_channel_bias(
-            ctx,
-            conv1d(ctx, noise_conv_w[stage], har_t, sp.noise_stride, sp.noise_padding, 1, sp.noise_kernel, &model),
-            noise_conv_b[stage]);
+        ggml_tensor * x_source = conv1d(ctx, noise_conv_w[stage], noise_conv_b[stage], har_t, sp.noise_stride, sp.noise_padding, 1, sp.noise_kernel, &model);
         if (post_stats) {
             x_source = ggml_cont(ctx, x_source);
             ggml_set_name(x_source, stage == 0 ? "dbg_noise_conv0" : "dbg_noise_conv1");
@@ -815,7 +812,7 @@ bool ggml_generator(
             return false;
         }
 
-        post = add_channel_bias(ctx, conv1d(ctx, post_w_tensor, x, 1, 3, 1, 7, &model), post_b_tensor);
+        post = conv1d(ctx, post_w_tensor, post_b_tensor, x, 1, 3, 1, 7, &model);
         post = ggml_cont(ctx, post);
         ggml_set_name(post, "kokopop_generator_post");
         ggml_set_output(post);

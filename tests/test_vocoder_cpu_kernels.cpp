@@ -3,6 +3,9 @@
 
 #include "arch/kokoro/adain_snake_kernel.h"
 #include "arch/kokoro/conv1d_kernel.h"
+#include "arch/kokoro/kokoro.h"
+
+#include <ggml-cpu.h>
 
 #include <atomic>
 #include <limits>
@@ -20,11 +23,14 @@ namespace ads = kokopop::adain_snake_kernel;
 
 constexpr float UNWRITTEN = std::numeric_limits<float>::quiet_NaN();
 
-std::vector<float> run_conv(const conv::Shape & s, const std::vector<float> & x, const ggml_tensor * w, int n_threads) {
+std::vector<float> run_conv(const conv::Shape & s, const std::vector<float> & x, const ggml_tensor * w,
+                            const ggml_tensor * bias, int n_threads) {
     // The sentinel makes an output value no unit of work covers fail the check.
     std::vector<float> y(static_cast<size_t>(s.ol * s.oc), UNWRITTEN);
     std::atomic<int64_t> next{0};
-    const auto work = [&] { conv::run(s, x.data(), w->data, w->type, y.data(), next); };
+    const auto work = [&] { conv::run(s, x.data(), w->data, w->type,
+                                          bias != nullptr ? static_cast<const float *>(bias->data) : nullptr,
+                                          y.data(), next); };
     std::vector<std::thread> threads;
     for (int i = 1; i < n_threads; ++i) threads.emplace_back(work);
     work();
@@ -36,12 +42,12 @@ void check_conv(ggml_type type, int64_t il, int64_t ic, int64_t oc, int k, int d
     CAPTURE(type); CAPTURE(il); CAPTURE(ic); CAPTURE(oc); CAPTURE(k); CAPTURE(dilation); CAPTURE(padding);
     Weights w;
     const ggml_tensor * weight = w.make(type, k, ic, oc, 0.1f);
-    ggml_tensor * no_bias = w.vec(oc, 0.0f);
+    const ggml_tensor * bias = w.vec(oc, 0.5f);
     const std::vector<float> x = patterned(static_cast<size_t>(il * ic), 17);
     const conv::Shape s{il, ic, il + 2 * padding - dilation * (k - 1), oc, k, dilation, padding};
     REQUIRE_GT(s.ol, 0);
-    check_close(run_conv(s, x, weight, n_threads),
-                ref_conv1d(widen(x), il, ic, weight, no_bias, k, 1, dilation, padding), 1e-5);
+    check_close(run_conv(s, x, weight, bias, n_threads),
+                ref_conv1d(widen(x), il, ic, weight, bias, k, 1, dilation, padding), 1e-5);
 }
 
 TEST_CASE("conv1d_kernel_matches_reference") {
@@ -70,7 +76,7 @@ TEST_CASE("conv1d_kernel_output_does_not_depend_on_the_thread_count") {
     const ggml_tensor * weight = w.make(GGML_TYPE_F16, 7, 16, 18, 0.1f);
     const std::vector<float> x = patterned(4096 * 16, 5);
     const conv::Shape s{4096, 16, 4096, 18, 7, 3, 9};
-    CHECK(run_conv(s, x, weight, 1) == run_conv(s, x, weight, 5));
+    CHECK(run_conv(s, x, weight, nullptr, 1) == run_conv(s, x, weight, nullptr, 5));
 }
 
 TEST_CASE("adain_snake_kernel_matches_reference") {
@@ -110,6 +116,27 @@ TEST_CASE("adain_snake_kernel_vector_and_scalar_paths_agree") {
         ads::snake_scalar(slow.data(), x.data(), 1024, a, alpha);
         check_close(fast, widen(slow), 2e-5);
     }
+}
+
+TEST_CASE("channel_bias_follows_channels_when_length_equals_channel_count") {
+    // The axis used to be guessed from the sizes, and 512 frames of 512
+    // channels got their bias along time.
+    ggml_context * ctx = ggml_init({1024 * 1024, nullptr, false});
+    constexpr int64_t n = 4;
+    ggml_tensor * x = ggml_new_tensor_2d(ctx, GGML_TYPE_F32, n, n);
+    ggml_tensor * bias = ggml_new_tensor_1d(ctx, GGML_TYPE_F32, n);
+    std::fill_n(static_cast<float *>(x->data), n * n, 0.0f);
+    for (int i = 0; i < n; ++i) static_cast<float *>(bias->data)[i] = static_cast<float>(i);
+    ggml_tensor * y = kokopop::add_channel_bias(ctx, x, bias);
+    ggml_cgraph * graph = ggml_new_graph(ctx);
+    ggml_build_forward_expand(graph, y);
+    REQUIRE_EQ(ggml_graph_compute_with_ctx(ctx, graph, 1), GGML_STATUS_SUCCESS);
+    for (int64_t c = 0; c < n; ++c) {
+        for (int64_t t = 0; t < n; ++t) {
+            CHECK_EQ(static_cast<const float *>(y->data)[t + n * c], static_cast<float>(c));
+        }
+    }
+    ggml_free(ctx);
 }
 
 } // namespace vocoder_cpu_kernels_test

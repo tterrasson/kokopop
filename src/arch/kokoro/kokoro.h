@@ -62,6 +62,8 @@ constexpr int64_t reflect_index(int64_t i, int64_t n) {
 
 ggml_tensor * layer_norm(ggml_context * ctx, ggml_tensor * x, ggml_tensor * weight, ggml_tensor * bias, float eps);
 ggml_tensor * linear(ggml_context * ctx, ggml_tensor * weight, ggml_tensor * bias, ggml_tensor * x);
+// x is [T, C] and bias [C]. The axis is fixed rather than guessed from the
+// sizes, which cannot tell the two apart when T == C.
 ggml_tensor * add_channel_bias(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias);
 // ggml_leaky_relu, unless the active backend has no kernel for it, in which
 // case the mathematically identical relu(x) - slope*relu(-x) is emitted so the
@@ -69,9 +71,10 @@ ggml_tensor * add_channel_bias(ggml_context * ctx, ggml_tensor * x, ggml_tensor 
 ggml_tensor * graph_leaky_relu(ggml_context * ctx, const KokoroArch & model, ggml_tensor * x, float slope);
 // `model` selects the active backend's convolution path: a single CONV_2D node
 // (Backend::prefers_direct_conv) or the CPU kernel of conv1d_kernel.h. Without
-// it, or when the shapes and types do not fit, im2col + mul_mat.
+// it, or when the shapes and types do not fit, im2col + mul_mat. `bias` may be
+// null.
 ggml_tensor * conv1d(
-    ggml_context * ctx, ggml_tensor * weight, ggml_tensor * input,
+    ggml_context * ctx, ggml_tensor * weight, ggml_tensor * bias, ggml_tensor * input,
     int stride, int padding, int dilation, int kernel_size, KokoroArch * model = nullptr);
 ggml_tensor * conv_transpose1d_crop(
     ggml_context * ctx,

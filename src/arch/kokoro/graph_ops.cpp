@@ -661,15 +661,8 @@ ggml_tensor * linear(
 }
 
 ggml_tensor * add_channel_bias(ggml_context * ctx, ggml_tensor * x, ggml_tensor * bias) {
-    if (bias->ne[0] == x->ne[0]) {
-        return ggml_add(ctx, x, bias);
-    }
-
-    if (bias->ne[0] == x->ne[1]) {
-        return ggml_add(ctx, x, ggml_transpose(ctx, bias));
-    }
-
-    return ggml_add(ctx, x, bias);
+    GGML_ASSERT(ggml_nelements(bias) == x->ne[1]);
+    return ggml_add(ctx, x, ggml_reshape_2d(ctx, bias, 1, ggml_nelements(bias)));
 }
 
 // ---------------------------------------------------------------------------
@@ -741,8 +734,11 @@ static bool prefers_direct_conv(const KokoroArch * model) {
 static void conv1d_kernel_callback(ggml_tensor * dst, int /*ith*/, int /*nth*/, void * userdata) {
     auto * params = static_cast<conv1d_kernel::Params *>(userdata);
     const ggml_tensor * weight = dst->src[1];
+    const ggml_tensor * bias = dst->src[2];
     conv1d_kernel::run(params->shape, static_cast<const float *>(dst->src[0]->data),
-                       weight->data, weight->type, static_cast<float *>(dst->data), params->next);
+                       weight->data, weight->type,
+                       bias != nullptr ? static_cast<const float *>(bias->data) : nullptr,
+                       static_cast<float *>(dst->data), params->next);
 }
 
 // Emits the convolution as one custom op over conv1d_kernel. Returns nullptr
@@ -751,6 +747,7 @@ static ggml_tensor * conv1d_cpu_kernel(
     ggml_context * ctx,
     KokoroArch & model,
     ggml_tensor * weight,
+    ggml_tensor * bias,
     ggml_tensor * input,
     int stride,
     int padding,
@@ -781,16 +778,21 @@ static ggml_tensor * conv1d_cpu_kernel(
     if (s.oc * s.k * s.ic != ggml_nelements(weight) || s.ol <= 0) {
         return nullptr;
     }
+    if (bias != nullptr &&
+        (bias->type != GGML_TYPE_F32 || !ggml_is_contiguous(bias) || ggml_nelements(bias) != s.oc ||
+         bias->buffer == nullptr || !ggml_backend_buffer_is_host(bias->buffer))) {
+        return nullptr;
+    }
 
     model.conv1d_params.emplace_back(s);
-    ggml_tensor * args[2] = {input, weight};
-    return ggml_custom_4d(ctx, GGML_TYPE_F32, s.ol, s.oc, 1, 1, args, 2,
+    ggml_tensor * args[3] = {input, weight, bias};
+    return ggml_custom_4d(ctx, GGML_TYPE_F32, s.ol, s.oc, 1, 1, args, bias != nullptr ? 3 : 2,
                           conv1d_kernel_callback, GGML_N_TASKS_MAX, &model.conv1d_params.back());
 }
 
 #endif // KOKOPOP_HAS_CONV1D_KERNEL
 
-ggml_tensor * conv1d(
+static ggml_tensor * conv1d_no_bias(
     ggml_context * ctx,
     ggml_tensor * weight,
     ggml_tensor * input,
@@ -798,18 +800,9 @@ ggml_tensor * conv1d(
     int padding,
     int dilation,
     int kernel_size,
-    KokoroArch * model) {
+    const KokoroArch * model) {
 
     GGML_ASSERT(kernel_size > 0);
-
-#ifdef KOKOPOP_HAS_CONV1D_KERNEL
-    if (model != nullptr) {
-        ggml_tensor * out = conv1d_cpu_kernel(ctx, *model, weight, input, stride, padding, dilation, kernel_size);
-        if (out != nullptr) {
-            return out;
-        }
-    }
-#endif
 
     if (prefers_direct_conv(model)) {
         ggml_tensor * out = conv1d_direct(ctx, weight, input, stride, padding, dilation, kernel_size);
@@ -840,9 +833,34 @@ ggml_tensor * conv1d(
     return conv1d_im2col_mulmat(ctx, weight, input, stride, padding, dilation, kernel_size, false);
 }
 
+ggml_tensor * conv1d(
+    ggml_context * ctx,
+    ggml_tensor * weight,
+    ggml_tensor * bias,
+    ggml_tensor * input,
+    int stride,
+    int padding,
+    int dilation,
+    int kernel_size,
+    KokoroArch * model) {
+
+#ifdef KOKOPOP_HAS_CONV1D_KERNEL
+    if (model != nullptr) {
+        ggml_tensor * out = conv1d_cpu_kernel(ctx, *model, weight, bias, input, stride, padding, dilation, kernel_size);
+        if (out != nullptr) {
+            return out;
+        }
+    }
+#endif
+
+    ggml_tensor * out = conv1d_no_bias(ctx, weight, input, stride, padding, dilation, kernel_size, model);
+    return bias != nullptr ? add_channel_bias(ctx, out, bias) : out;
+}
+
 ggml_tensor * conv1d_chfirst(
     ggml_context * ctx,
     ggml_tensor * weight,
+    ggml_tensor * bias,
     ggml_tensor * input,
     int stride,
     int padding,
@@ -857,11 +875,13 @@ ggml_tensor * conv1d_chfirst(
         (weight->ne[0] == kernel_size);
 
     if (prefers_direct_conv(model) || kernel_is_3d || weight->type == GGML_TYPE_F16) {
-        ggml_tensor * out = conv1d(ctx, weight, input, stride, padding, dilation, kernel_size, model);
+        ggml_tensor * out = conv1d(ctx, weight, bias, input, stride, padding, dilation, kernel_size, model);
         return ggml_cont(ctx, ggml_transpose(ctx, out));
     }
 
-    return conv1d_im2col_mulmat(ctx, weight, input, stride, padding, dilation, kernel_size, true);
+    // Channels come first here, so the bias broadcasts over time as it is.
+    return ggml_add(
+        ctx, conv1d_im2col_mulmat(ctx, weight, input, stride, padding, dilation, kernel_size, true), bias);
 }
 
 // ---------------------------------------------------------------------------
@@ -1112,7 +1132,7 @@ ggml_tensor * adain_resblk1d(
         }
     }
 
-    cur = add_channel_bias(ctx, conv1d(ctx, conv1, cur, 1, 1, 1, 3, &model), conv1_b);
+    cur = conv1d(ctx, conv1, conv1_b, cur, 1, 1, 1, 3, &model);
 
     cur = cached != nullptr
         ? adain_1d(ctx, cur, style, cached->norm2)
@@ -1122,12 +1142,12 @@ ggml_tensor * adain_resblk1d(
     }
 
     cur = graph_leaky_relu(ctx, model, cur, 0.2f);
-    cur = add_channel_bias(ctx, conv1d(ctx, conv2, cur, 1, 1, 1, 3, &model), conv2_b);
+    cur = conv1d(ctx, conv2, conv2_b, cur, 1, 1, 1, 3, &model);
 
     ggml_tensor * residual = maybe_upsample_nearest(ctx, x, upsample);
     ggml_tensor * conv1x1 = cached != nullptr ? cached->conv1x1_w : model.cached_tensor(prefix + ".conv1x1.weight");
     if (conv1x1 != nullptr) {
-        residual = conv1d(ctx, conv1x1, residual, 1, 0, 1, 1, &model);
+        residual = conv1d(ctx, conv1x1, nullptr, residual, 1, 0, 1, 1, &model);
     }
 
     return ggml_scale(ctx, ggml_add(ctx, cur, residual), KOKOPOP_INV_SQRT2);
@@ -1203,10 +1223,7 @@ ggml_tensor * graph_generator_resblock(
             return nullptr;
         }
 
-        cur = add_channel_bias(
-            ctx,
-            conv1d(ctx, weights.convs1_w[idx], cur, 1, weights.paddings[idx], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, model),
-            weights.convs1_b[idx]);
+        cur = conv1d(ctx, weights.convs1_w[idx], weights.convs1_b[idx], cur, 1, weights.paddings[idx], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, model);
 
         cur = adain_snake(ctx, model, cur, style, weights.adain2[idx], weights.alpha2[idx],
                           prefix + ".alpha2." + std::to_string(i), error, fused_snake);
@@ -1214,10 +1231,7 @@ ggml_tensor * graph_generator_resblock(
             return nullptr;
         }
 
-        cur = add_channel_bias(
-            ctx,
-            conv1d(ctx, weights.convs2_w[idx], cur, 1, kernel_size / 2, 1, kernel_size, model),
-            weights.convs2_b[idx]);
+        cur = conv1d(ctx, weights.convs2_w[idx], weights.convs2_b[idx], cur, 1, kernel_size / 2, 1, kernel_size, model);
 
         x = ggml_add(ctx, x, cur);
     }
@@ -1290,10 +1304,7 @@ ggml_tensor * graph_generator_resblock(
             return nullptr;
         }
 
-        cur = add_channel_bias(
-            ctx,
-            conv1d(ctx, conv1_w, cur, 1, paddings[i], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, &model),
-            conv1_b);
+        cur = conv1d(ctx, conv1_w, conv1_b, cur, 1, paddings[i], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, &model);
 
         cur = adain_1d(ctx, model, cur, style, prefix + ".adain2." + std::to_string(i), error);
         if (cur == nullptr) {
@@ -1311,10 +1322,7 @@ ggml_tensor * graph_generator_resblock(
             return nullptr;
         }
 
-        cur = add_channel_bias(
-            ctx,
-            conv1d(ctx, conv2_w, cur, 1, kernel_size / 2, 1, kernel_size, &model),
-            conv2_b);
+        cur = conv1d(ctx, conv2_w, conv2_b, cur, 1, kernel_size / 2, 1, kernel_size, &model);
 
         x = ggml_add(ctx, x, cur);
     }
@@ -1711,10 +1719,7 @@ ggml_tensor * text_encoder(
         }
 
         ggml_tensor * input_tw = ggml_cont(ctx, ggml_transpose(ctx, cur));
-        cur = add_channel_bias(
-            ctx,
-            conv1d_chfirst(ctx, conv_w, input_tw, 1, 2, 1, 5, &model),
-            conv_b);
+        cur = conv1d_chfirst(ctx, conv_w, conv_b, input_tw, 1, 2, 1, 5, &model);
         cur = ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, cur, 1e-5f), norm_w), norm_b);
         cur = graph_leaky_relu(ctx, model, cur, 0.2f);
     }

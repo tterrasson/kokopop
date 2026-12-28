@@ -696,7 +696,7 @@ bool run_kokoro_generation_probe(
         ggml_set_output(f0_curve);
     }
     f0_curve = ggml_cont(ctx, ggml_transpose(ctx, f0_curve));
-    f0_curve = add_channel_bias(ctx, conv1d(ctx, f0_proj_w, ggml_cont(ctx, ggml_transpose(ctx, f0_curve)), 1, 0, 1, 1), f0_proj_b);
+    f0_curve = conv1d(ctx, f0_proj_w, f0_proj_b, ggml_cont(ctx, ggml_transpose(ctx, f0_curve)), 1, 0, 1, 1);
     f0_curve = ggml_cont(ctx, ggml_view_1d(ctx, f0_curve, f0_curve->ne[0], 0));
 
     ggml_tensor * n_curve = ggml_cont(ctx, ggml_transpose(ctx, cur));
@@ -709,7 +709,7 @@ bool run_kokoro_generation_probe(
         ggml_set_output(n_curve);
     }
     n_curve = ggml_cont(ctx, ggml_transpose(ctx, n_curve));
-    n_curve = add_channel_bias(ctx, conv1d(ctx, n_proj_w, ggml_cont(ctx, ggml_transpose(ctx, n_curve)), 1, 0, 1, 1), n_proj_b);
+    n_curve = conv1d(ctx, n_proj_w, n_proj_b, ggml_cont(ctx, ggml_transpose(ctx, n_curve)), 1, 0, 1, 1);
     n_curve = ggml_cont(ctx, ggml_view_1d(ctx, n_curve, n_curve->ne[0], 0));
 
     ggml_tensor * asr = text_encoder(ctx, model, token_ids, duration_mask, n_tokens, error);
@@ -734,8 +734,8 @@ bool run_kokoro_generation_probe(
     ggml_tensor * f0_dec_in = ggml_reshape_2d(ctx, f0_curve, f0_curve->ne[0], 1);
     ggml_tensor * n_dec_in  = ggml_reshape_2d(ctx, n_curve,  n_curve->ne[0],  1);
 
-    ggml_tensor * f0_dec = add_channel_bias(ctx, conv1d(ctx, f0_conv_w, f0_dec_in, 2, 1, 1, 3), f0_conv_b);
-    ggml_tensor * n_dec  = add_channel_bias(ctx, conv1d(ctx, n_conv_w,  n_dec_in,  2, 1, 1, 3), n_conv_b);
+    ggml_tensor * f0_dec = conv1d(ctx, f0_conv_w, f0_conv_b, f0_dec_in, 2, 1, 1, 3);
+    ggml_tensor * n_dec  = conv1d(ctx, n_conv_w, n_conv_b, n_dec_in,  2, 1, 1, 3);
 
     ggml_tensor * decoder_cur = ggml_concat(
         ctx,
@@ -755,7 +755,7 @@ bool run_kokoro_generation_probe(
     // materialised copy, only prevents reuse of the buffer; cost is negligible.
     ggml_set_output(decoder_cur);
 
-    ggml_tensor * asr_res = add_channel_bias(ctx, conv1d(ctx, asr_res_w, ggml_cont(ctx, ggml_transpose(ctx, asr)), 1, 0, 1, 1, &model), asr_res_b);
+    ggml_tensor * asr_res = conv1d(ctx, asr_res_w, asr_res_b, ggml_cont(ctx, ggml_transpose(ctx, asr)), 1, 0, 1, 1, &model);
 
     for (int i = 0; i < 4; ++i) {
         decoder_cur = ggml_concat(ctx, ggml_concat(ctx, ggml_concat(ctx, decoder_cur, asr_res, 1), f0_dec, 1), n_dec, 1);

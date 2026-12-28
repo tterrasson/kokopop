@@ -182,12 +182,12 @@ inline void packed_group(const void * weight, ggml_type type, const Shape & s,
     }
 }
 
-/// y = conv1d(x, weight), without bias. x is [IL, IC] and y is [OL, OC], time
+/// y = conv1d(x, weight) + bias, where `bias` holds OC values or is null. x is [IL, IC] and y is [OL, OC], time
 /// fastest. Any number of threads may run this on the same arguments: each
 /// takes the next (time block, channel group) from `next`, which starts at 0,
 /// so a thread the system slows down does not hold the others up.
 inline void run(const Shape & s, const float * x, const void * weight, ggml_type type,
-                float * y, std::atomic<int64_t> & next) {
+                const float * bias, float * y, std::atomic<int64_t> & next) {
     const int64_t groups = (s.oc + TILE_OC - 1) / TILE_OC;
     const int64_t units  = (s.ol + BLOCK_T - 1) / BLOCK_T * groups;
     const int64_t span   = (s.k - 1) * s.dilation + TILE_T;
@@ -219,7 +219,10 @@ inline void run(const Shape & s, const float * x, const void * weight, ggml_type
             }
             const int64_t n = std::min(TILE_T, t_end - t0);
             for (int64_t o = 0; o < std::min(TILE_OC, s.oc - oc0); ++o) {
-                std::copy_n(acc + o * TILE_T, n, y + (oc0 + o) * s.ol + t0);
+                const float b = bias != nullptr ? bias[oc0 + o] : 0.0f;
+                const float * src_row = acc + o * TILE_T;
+                float * dst_row = y + (oc0 + o) * s.ol + t0;
+                for (int64_t t = 0; t < n; ++t) dst_row[t] = src_row[t] + b;
             }
         }
     }
