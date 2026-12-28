@@ -80,8 +80,7 @@ struct RequestContext {
     };
 
     /// Maximum number of chunks that can accumulate in the output queue.
-    /// When reached, the worker back-pressures by re-enqueuing this
-    /// request at the end of the scheduler queue.
+    /// When reached, the scheduler skips this request until there is room.
     static constexpr size_t MAX_PENDING = 3;
 
     std::mutex output_mutex;
