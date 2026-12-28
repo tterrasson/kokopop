@@ -147,10 +147,16 @@ TEST_CASE("text_normalizer: restore_protected roundtrip") {
 }
 
 TEST_CASE("text_normalizer: abbreviation not mid-word") {
-    // "xMr." should NOT match "Mr" abbreviation (mid-word).
-    CHECK_NORMALIZE_EQ("xMr. Smith");
-    // "aMr." should NOT match.
-    CHECK_NORMALIZE_EQ("aMr.");
+    // The multi-pass oracle matches suffixes, so these are spelled out.
+    for (const char * text : { "xMr. Smith", "aMr.", "It revs. Then stops." }) {
+        CHECK_EQ(kokopop::normalize_text(text), std::string(text));
+    }
+}
+
+TEST_CASE("text_normalizer: No. is an abbreviation only before a number") {
+    CHECK_EQ(kokopop::normalize_text("No. I disagree."), std::string("No. I disagree."));
+    CHECK_EQ(kokopop::normalize_text("No."), std::string("No."));
+    CHECK_EQ(kokopop::normalize_text("No. 5"), std::string("No<ABBR_DOT> 5"));
 }
 
 TEST_CASE("text_normalizer: URL at end of string") {

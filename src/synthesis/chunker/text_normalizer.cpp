@@ -5,6 +5,7 @@
 #include <cctype>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -177,8 +178,9 @@ static size_t find_abbr(const std::string & s, size_t dot_pos) {
         // Dots in the current span must match dots in the abbreviation.
         if (dots_in_span != dots_in_abbr) continue;
 
-        // Total span before the final dot = entry.len (which already includes internal dots).
-        if ((dot_pos - span_start) < entry.len) continue;
+        // Total span before the final dot = entry.len (which already includes
+        // internal dots). A longer span only ends like one: "revs.", "ends.".
+        if ((dot_pos - span_start) != entry.len) continue;
 
         size_t abbr_start = dot_pos - entry.len;
 
@@ -203,6 +205,14 @@ static size_t find_abbr(const std::string & s, size_t dot_pos) {
             ++ek;
         }
         if (!match || tp != dot_pos) continue;
+
+        // "No." is "number" only in front of one; otherwise it is an answer.
+        if (std::string_view(entry.text) == "No") {
+            const size_t next = s.find_first_not_of(" \t", dot_pos + 1);
+            if (next == std::string::npos || !std::isdigit(static_cast<unsigned char>(s[next]))) {
+                continue;
+            }
+        }
 
         return abbr_start;
     }
