@@ -29,7 +29,8 @@ void metal_lstm_preload_whh(
 //   output    : [H, N]  float   (written on return)
 //   H, N      : hidden size, time-steps
 //   reverse   : forward (false) or backward (true) pass
-void metal_lstm_run(
+// Returns false, leaving output untouched, when the GPU did not run it.
+[[nodiscard]] bool metal_lstm_run(
     MetalLstmKernelState * state,
     const char * whh_key,
     const float * pre_gates,

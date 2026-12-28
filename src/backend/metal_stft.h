@@ -28,7 +28,9 @@ void             metal_stft_destroy(MetalStftState *);
 //                             for k = 0 .. n_fft/2
 //                 phase     : har_data[(k + n_fft/2 + 1) * target_frames + frame]
 //                             for k = 0 .. n_fft/2
-void metal_stft_compute(
+//
+// Returns false, leaving har_data untouched, when the GPU did not run it.
+[[nodiscard]] bool metal_stft_compute(
     MetalStftState * state,
     const float    * source,
     float          * har_data,
@@ -43,7 +45,8 @@ void metal_stft_compute(
 //   output : [out_len] float — normalized audio samples in [-1, 1]
 //
 // Three Metal passes: IDFT per (frame, n) → overlap-add → normalize+clamp.
-void metal_istft_compute(
+// Returns false, leaving output untouched, when the GPU did not run it.
+[[nodiscard]] bool metal_istft_compute(
     MetalStftState * state,
     const float    * post,
     float          * output,

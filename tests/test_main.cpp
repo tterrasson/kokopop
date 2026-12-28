@@ -13,6 +13,7 @@
 #include "test_backend.cpp"
 #include "test_metal_vocoder.cpp"
 #include "test_vocoder_cpu_kernels.cpp"
+#include "test_metal_kernels.cpp"
 #include "test_parse_integer.cpp"
 #include "test_kokoro_real.cpp"
 #include "test_mock_synthesis.cpp"

@@ -347,7 +347,7 @@ void metal_stft_destroy(MetalStftState * state) {
     delete state;
 }
 
-void metal_stft_compute(
+bool metal_stft_compute(
     MetalStftState * state,
     const float * source,
     float * har_data,
@@ -361,7 +361,7 @@ void metal_stft_compute(
             har_data == nullptr ||
             n_samples <= 0 ||
             target_frames <= 0) {
-            return;
+            return false;
         }
 
         const size_t src_bytes = static_cast<size_t>(n_samples) * sizeof(float);
@@ -373,7 +373,7 @@ void metal_stft_compute(
         state->out_buf = ensure_buf(state->device, state->out_buf, out_bytes);
         if (state->source_buf == nil || state->out_buf == nil) {
             std::fprintf(stderr, "[metal_stft] scratch buffer allocation failed\n");
-            return;
+            return false;
         }
 
         std::memcpy([state->source_buf contents], source, src_bytes);
@@ -386,12 +386,12 @@ void metal_stft_compute(
 
         id<MTLCommandBuffer> cmd = [state->queue commandBuffer];
         if (cmd == nil) {
-            return;
+            return false;
         }
 
         id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
         if (enc == nil) {
-            return;
+            return false;
         }
 
         [enc setComputePipelineState:state->pipeline];
@@ -424,14 +424,15 @@ void metal_stft_compute(
             std::fprintf(stderr,
                          "[metal_stft] command failed with status=%lu\n",
                          static_cast<unsigned long>([cmd status]));
-            return;
+            return false;
         }
 
         std::memcpy(har_data, [state->out_buf contents], out_bytes);
+        return true;
     }
 }
 
-void metal_istft_compute(
+bool metal_istft_compute(
     MetalStftState * state,
     const float * post,
     float * output,
@@ -445,12 +446,12 @@ void metal_istft_compute(
             output == nullptr ||
             n_frames <= 0 ||
             out_len <= 0) {
-            return;
+            return false;
         }
 
         const int padded_len = state->n_fft + state->hop * (n_frames - 1);
         if (padded_len <= 0) {
-            return;
+            return false;
         }
 
         const size_t post_bytes = static_cast<size_t>(2 * state->n_bins) *
@@ -476,7 +477,7 @@ void metal_istft_compute(
             state->istft_denom_buf == nil ||
             state->istft_out_buf == nil) {
             std::fprintf(stderr, "[metal_istft] scratch buffer allocation failed\n");
-            return;
+            return false;
         }
 
         std::memcpy([state->istft_post_buf contents], post, post_bytes);
@@ -490,14 +491,14 @@ void metal_istft_compute(
 
         id<MTLCommandBuffer> cmd = [state->queue commandBuffer];
         if (cmd == nil) {
-            return;
+            return false;
         }
 
         // Pass 1: IDFT per frame/sample.
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (enc == nil) {
-                return;
+                return false;
             }
 
             [enc setComputePipelineState:state->pipeline_istft_idft];
@@ -521,7 +522,7 @@ void metal_istft_compute(
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (enc == nil) {
-                return;
+                return false;
             }
 
             [enc setComputePipelineState:state->pipeline_istft_ola];
@@ -543,7 +544,7 @@ void metal_istft_compute(
         {
             id<MTLComputeCommandEncoder> enc = [cmd computeCommandEncoder];
             if (enc == nil) {
-                return;
+                return false;
             }
 
             [enc setComputePipelineState:state->pipeline_istft_norm];
@@ -565,9 +566,10 @@ void metal_istft_compute(
             std::fprintf(stderr,
                          "[metal_istft] command failed with status=%lu\n",
                          static_cast<unsigned long>([cmd status]));
-            return;
+            return false;
         }
 
         std::memcpy(output, [state->istft_out_buf contents], out_bytes);
+        return true;
     }
 }

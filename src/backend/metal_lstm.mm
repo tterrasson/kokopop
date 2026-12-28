@@ -317,7 +317,7 @@ void metal_lstm_preload_whh(
     state->whh_buffers[key] = buf;
 }
 
-void metal_lstm_run(
+bool metal_lstm_run(
     MetalLstmKernelState * state,
     const char * whh_key,
     const float * pre_gates,
@@ -333,13 +333,13 @@ void metal_lstm_run(
             pre_gates == nullptr ||
             b_hh == nullptr ||
             output == nullptr) {
-            return;
+            return false;
         }
 
         auto it = state->whh_buffers.find(whh_key);
         if (it == state->whh_buffers.end()) {
             std::fprintf(stderr, "[metal_lstm] W_hh not preloaded for key: %s\n", whh_key);
-            return;
+            return false;
         }
 
         const size_t pg_bytes = static_cast<size_t>(4 * H) * static_cast<size_t>(N) * sizeof(float);
@@ -351,7 +351,7 @@ void metal_lstm_run(
         state->output_buf = ensure_buf(state->device, state->output_buf, out_bytes);
         if (state->pre_gates_buf == nil || state->b_hh_buf == nil || state->output_buf == nil) {
             std::fprintf(stderr, "[metal_lstm] scratch buffer allocation failed\n");
-            return;
+            return false;
         }
 
         double t0 = 0.0, t1 = 0.0, t2 = 0.0, t3 = 0.0, t4 = 0.0;
@@ -362,7 +362,7 @@ void metal_lstm_run(
 
         id<MTLCommandBuffer> cmd = [state->queue commandBuffer];
         if (cmd == nil) {
-            return;
+            return false;
         }
 
         if (!encode_lstm(state,
@@ -374,7 +374,7 @@ void metal_lstm_run(
                          H,
                          N,
                          reverse)) {
-            return;
+            return false;
         }
         if (metal_lstm_profile_enabled()) t2 = metal_lstm_now_ms();
 
@@ -386,7 +386,7 @@ void metal_lstm_run(
             std::fprintf(stderr,
                          "[metal_lstm] sync command failed with status=%lu\n",
                          static_cast<unsigned long>([cmd status]));
-            return;
+            return false;
         }
 
         std::memcpy(output, [state->output_buf contents], out_bytes);
@@ -398,5 +398,6 @@ void metal_lstm_run(
             state->profile.sync_gpu_wait_ms += (t3 - t2);
             state->profile.sync_download_ms += (t4 - t3);
         }
+        return true;
     }
 }
