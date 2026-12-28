@@ -15,9 +15,11 @@ static const char * kStftShaderSrc = R"MSL(
 #include <metal_stdlib>
 using namespace metal;
 
+// torch.stft(center=True) reflection: mirrors around the edge sample without
+// repeating it.
 static inline int kokopop_reflect_index(int idx, int n_samples) {
-    if (idx < 0) return -idx - 1;
-    if (idx >= n_samples) return 2 * n_samples - idx - 1;
+    if (idx < 0) return -idx;
+    if (idx >= n_samples) return 2 * n_samples - idx - 2;
     return idx;
 }
 

@@ -15,6 +15,47 @@ struct MetalStftOwner {
 
 } // namespace
 
+TEST_CASE("metal_stft_matches_torch_reflect_padding") {
+    using namespace kokopop;
+    MetalStftOwner stft;
+    if (stft.state == nullptr) {
+        MESSAGE("skipped: no Metal device");
+        return;
+    }
+
+    constexpr int n_fft = KOKOPOP_STFT_N;
+    constexpr int bins = n_fft / 2 + 1;
+    const int n_samples = 60;
+    const int frames = n_samples / KOKOPOP_STFT_HOP + 1;
+    std::vector<float> source(n_samples);
+    for (int i = 0; i < n_samples; ++i) {
+        source[i] = 0.4f * std::sin(0.37f * i) + 0.01f * i;
+    }
+    std::vector<float> har(static_cast<size_t>(2 * bins * frames), -1.0f);
+    REQUIRE(metal_stft_compute(stft.state, source.data(), har.data(), n_samples, frames));
+
+    const double pi = std::acos(-1.0);
+    for (int f = 0; f < frames; ++f) {
+        for (int k = 0; k < bins; ++k) {
+            double re = 0.0;
+            double im = 0.0;
+            for (int n = 0; n < n_fft; ++n) {
+                // torch.stft(center=True): mirror without repeating the edge.
+                int src = f * KOKOPOP_STFT_HOP + n - n_fft / 2;
+                if (src < 0) src = -src;
+                if (src >= n_samples) src = 2 * n_samples - src - 2;
+                const double w = 0.5 - 0.5 * std::cos(2.0 * pi * n / n_fft);
+                re += source[src] * w * std::cos(2.0 * pi * k * n / n_fft);
+                im -= source[src] * w * std::sin(2.0 * pi * k * n / n_fft);
+            }
+            const double mag = har[static_cast<size_t>(k * frames + f)];
+            const double phase = har[static_cast<size_t>((k + bins) * frames + f)];
+            CHECK_NEAR(mag * std::cos(phase), re, 1e-4);
+            CHECK_NEAR(mag * std::sin(phase), im, 1e-4);
+        }
+    }
+}
+
 TEST_CASE("metal_kernels_report_calls_they_did_not_run") {
     using namespace kokopop;
     MetalStftOwner stft;
