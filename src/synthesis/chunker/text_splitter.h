@@ -42,7 +42,8 @@ std::vector<std::string> split_sentences(const std::string & text);
 std::vector<std::string> split_paragraphs(const std::string & text);
 
 // ---------------------------------------------------------------------------
-// Utility: split while keeping delimiter with the preceding fragment
+// Utility: split while keeping delimiter with the preceding fragment.
+// A ',' or ':' between two digits belongs to the number and never splits.
 // ---------------------------------------------------------------------------
 std::vector<std::string> split_keep_delimiter(
     const std::string & text,

@@ -156,6 +156,13 @@ static Boundary infer_boundary_type_impl(const std::string & text) {
     return Boundary::None;
 }
 
+/// Is this ',' or ':' inside a number ("1,000", "3,5", "10:30")?
+static bool is_digit_separator(const std::string & text, size_t pos) {
+    return (text[pos] == ',' || text[pos] == ':') && pos > 0 && pos + 1 < text.size() &&
+           std::isdigit(static_cast<unsigned char>(text[pos - 1])) &&
+           std::isdigit(static_cast<unsigned char>(text[pos + 1]));
+}
+
 /* ---- 3.3: is_protected_token (public API uses this; internal uses pre-compute) ---- */
 
 static bool is_protected_token(const std::string & text, size_t dot_pos) {
@@ -335,6 +342,7 @@ std::vector<std::string> split_keep_delimiter(
     for (size_t i = 0; i < text.size(); ++i) {
         unsigned char c = static_cast<unsigned char>(text[i]);
         if (!can_start[c]) continue;
+        if (is_digit_separator(text, i)) continue;
 
         // Try delimiters in order (preserves original first-match semantics)
         bool matched = false;

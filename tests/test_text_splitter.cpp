@@ -232,6 +232,16 @@ TEST_CASE("split_into_candidate_units placeholder dots") {
     CHECK_EQ(units[1], "Fine.");
 }
 
+TEST_CASE("split_into_candidate_units keeps digit separators inside the number") {
+    auto units = split_into_candidate_units("It costs 1,000 dollars at 10:30, or 3,5: ask.");
+    REQUIRE_EQ(units.size(), 3u);
+    CHECK_EQ(units[0], "It costs 1,000 dollars at 10:30,");
+    CHECK_EQ(units[1], "or 3,5:");
+    CHECK_EQ(units[2], "ask.");
+    CHECK_EQ(split_into_candidate_units("现在是14:05，好。").size(), 2u);
+    CHECK_EQ(force_split_unit("1,000").size(), 1u);
+}
+
 // ---- force_split_unit ----
 
 TEST_CASE("force_split_unit strong delimiters") {
