@@ -5,10 +5,12 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace kokopop {
 
@@ -21,14 +23,13 @@ namespace kokopop {
 ///       2. INFERRING: one chunk at a time (GGML, serialized)
 ///   - After inferring a chunk, the request is re-enqueued at the end
 ///     if it has more chunks (round-robin interleaving).
-///   - Back-pressure: if a request's output queue is full (client is slow),
-///     the request is re-enqueued at the end to let other requests progress.
+///   - Back-pressure: a request whose output queue is full (client is slow)
+///     is skipped until it has room; the worker sleeps when all of them are.
 ///
 /// Thread-safety:
 ///   - The worker loop is the only thread that calls infer_chunk().
 ///   - submit() can be called from any thread.
-///   - flush_completed_chunks() is called from the event loop to check
-///     if any requests have data ready.
+///   - The output callback runs on the worker thread.
 class SynthesisScheduler {
 public:
     explicit SynthesisScheduler(Model & model);
@@ -36,6 +37,12 @@ public:
 
     SynthesisScheduler(const SynthesisScheduler &) = delete;
     SynthesisScheduler & operator=(const SynthesisScheduler &) = delete;
+
+    /// Called after a request gained output or reached a final state, so that
+    /// a consumer can sleep instead of polling. Set it before submitting.
+    void set_output_callback(std::function<void()> callback) {
+        _on_output = std::move(callback);
+    }
 
     /// Submit a new synthesis request. Returns the RequestContext.
     std::shared_ptr<RequestContext> submit(
@@ -63,6 +70,7 @@ public:
 
 private:
     void _worker_loop();
+    void _finish(RequestContext & ctx, RequestContext::State state);
 
     Model & _model;
     std::atomic<uint32_t> _next_id{1};
@@ -71,6 +79,8 @@ private:
     std::deque<std::shared_ptr<RequestContext>> _pending;
     std::mutex _queue_mutex;
     std::condition_variable _queue_cv;
+
+    std::function<void()> _on_output;
 
     std::thread _worker;
     std::atomic<bool> _running{false};

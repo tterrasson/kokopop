@@ -1,0 +1,93 @@
+#include "test_helpers.h"
+#include "http/async_server.h"
+
+#include <chrono>
+#include <ctime>
+#include <memory>
+#include <string>
+#include <thread>
+
+// Runs in the same translation unit as test_http_server.cpp, whose
+// find_free_port() and http_roundtrip() it shares. The mock model answers in
+// microseconds, so these cover the server rather than the synthesis.
+
+namespace {
+
+std::string tts_request(const std::string & json, const std::string & headers = "") {
+    return "POST /tts HTTP/1.1\r\nHost: localhost\r\n" + headers +
+           "Content-Length: " + std::to_string(json.size()) + "\r\n\r\n" + json;
+}
+
+/// CPU seconds this process burns per second while it should be idle.
+double idle_cpu_load(int ms) {
+    const std::clock_t start = std::clock();
+    std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    return static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC * 1000.0 / ms;
+}
+
+int connect_to(int port) {
+    const int fd = socket(AF_INET, SOCK_STREAM, 0);
+    REQUIRE(fd >= 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    REQUIRE(connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == 0);
+    return fd;
+}
+
+void send_all(int fd, const std::string & data) {
+    REQUIRE(::send(fd, data.data(), data.size(), 0) == static_cast<ssize_t>(data.size()));
+}
+
+} // namespace
+
+TEST_CASE("synthesis_scheduler_sleeps_while_the_client_is_slow") {
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    kokopop::SynthesisScheduler scheduler(*model);
+    std::string text;
+    for (int i = 0; i < 200; ++i) text += "This sentence is long enough to matter. ";
+    auto ctx = scheduler.submit(text, "af_heart", 1.0f, kokopop::StreamMode::LongForm,
+                                kokopop::RequestContext::AudioFormat::PCM);
+    for (int i = 0; i < 500 && ctx->output_has_room(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    REQUIRE_FALSE(ctx->output_has_room());
+    CHECK(idle_cpu_load(300) < 0.3);
+
+    // Making room gets it going again.
+    const int before = ctx->chunks_completed.load();
+    kokopop::RequestContext::AudioChunk chunk;
+    REQUIRE(ctx->try_pop(chunk));
+    for (int i = 0; i < 500 && ctx->chunks_completed.load() == before; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(ctx->chunks_completed.load() > before);
+}
+
+TEST_CASE("async_server_sleeps_until_the_next_chunk") {
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    kokopop::SynthesisScheduler scheduler(*model);
+    kokopop::AsyncHttpServer server;
+    server.set_model(model.get());
+    server.set_scheduler(scheduler);
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+
+    const std::string response = http_roundtrip(
+        port, tts_request(R"({"text":"Hello there.","voice":"af_heart"})"));
+    CHECK(response.find("HTTP/1.1 200") == 0);
+    CHECK(response.size() > 1000);
+    CHECK(response.substr(response.size() - 5) == "0\r\n\r\n");
+
+    // With its worker gone the next request stays open, waiting for audio.
+    scheduler.stop();
+    scheduler.join();
+    const int fd = connect_to(port);
+    send_all(fd, tts_request(R"({"text":"Hello there.","voice":"af_heart"})"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(idle_cpu_load(300) < 0.3);
+    ::close(fd);
+    server.stop();
+    server.join();
+}

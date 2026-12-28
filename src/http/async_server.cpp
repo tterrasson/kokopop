@@ -100,6 +100,32 @@ void ignore_sigpipe() {
 // AsyncHttpServer implementation
 // ---------------------------------------------------------------------------
 
+AsyncHttpServer::WakePipe::WakePipe() {
+    if (::pipe(fds) != 0) {
+        std::fprintf(stderr, "[http] pipe() failed: %s\n", strerror(errno));
+        fds[0] = fds[1] = -1;
+        return;
+    }
+    async_socket::set_nonblocking(fds[0]);
+    async_socket::set_nonblocking(fds[1]);
+}
+
+AsyncHttpServer::WakePipe::~WakePipe() {
+    if (fds[0] >= 0) ::close(fds[0]);
+    if (fds[1] >= 0) ::close(fds[1]);
+}
+
+void AsyncHttpServer::WakePipe::notify() {
+    // A full pipe already guarantees a wake-up, so a failed write is fine.
+    const char byte = 0;
+    if (fds[1] >= 0) (void)!::write(fds[1], &byte, 1);
+}
+
+void AsyncHttpServer::WakePipe::drain() {
+    char buf[64];
+    while (::read(fds[0], buf, sizeof(buf)) > 0) {}
+}
+
 AsyncHttpServer::AsyncHttpServer() {
     async_socket::ignore_sigpipe();
 }
@@ -267,18 +293,16 @@ void AsyncHttpServer::_idle_loop() {
 // ---------------------------------------------------------------------------
 
 void AsyncHttpServer::_event_loop() {
-    _poll_fds.resize(MAX_CONNECTIONS + 2);
+    // The listening socket and the wake pipe come first, then the clients.
+    constexpr int FIRST_CONNECTION = 2;
+    _poll_fds.resize(MAX_CONNECTIONS + FIRST_CONNECTION);
 
     while (_running.load()) {
         int nfds = 0;
 
-        // Server socket
-        if (_server_fd >= 0) {
-            _poll_fds[nfds].fd = _server_fd;
-            _poll_fds[nfds].events = POLLIN;
-            _poll_fds[nfds].revents = 0;
-            nfds++;
-        }
+        // poll() ignores negative descriptors.
+        _poll_fds[nfds++] = {_server_fd, POLLIN, 0};
+        _poll_fds[nfds++] = {_wake->fds[0], POLLIN, 0};
 
         // Client connections
         for (auto & [fd, conn] : _connections) {
@@ -295,8 +319,10 @@ void AsyncHttpServer::_event_loop() {
                 conn.state == Connection::STATE_STREAMING) {
                 _poll_fds[nfds].events |= POLLIN;
             }
-            if (!conn.write_buffer.empty() ||
-                conn.state == Connection::STATE_STREAMING) {
+            // Only with something to send: an idle socket is always writable,
+            // so asking regardless would spin until the next chunk is ready.
+            // The scheduler wakes the loop when it is.
+            if (!conn.write_buffer.empty()) {
                 _poll_fds[nfds].events |= POLLOUT;
             }
 
@@ -313,13 +339,19 @@ void AsyncHttpServer::_event_loop() {
             continue;
         }
 
+        // Drained before the output queues are read, so a chunk pushed after
+        // that leaves a fresh byte behind.
+        if (_poll_fds[1].revents & POLLIN) {
+            _wake->drain();
+        }
+
         // Server accept
-        if (_server_fd >= 0 && nfds > 0 && _poll_fds[0].revents & (POLLIN | POLLERR)) {
+        if (_server_fd >= 0 && _poll_fds[0].revents & (POLLIN | POLLERR)) {
             _handle_server_accept();
         }
 
         // Connection events
-        for (int i = 1; i < nfds; i++) {
+        for (int i = FIRST_CONNECTION; i < nfds; i++) {
             int fd = _poll_fds[i].fd;
 
             // --- Read events ---

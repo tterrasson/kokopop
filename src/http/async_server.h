@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <poll.h>
 #include <string>
@@ -61,6 +62,8 @@ public:
     /// Set the synthesis scheduler (must be set before start())
     void set_scheduler(SynthesisScheduler & scheduler) {
         _scheduler = &scheduler;
+        // Shared, because the worker may outlive this server.
+        scheduler.set_output_callback([wake = _wake] { wake->notify(); });
     }
 
     /// Set the model pointer (for the health endpoint)
@@ -100,6 +103,15 @@ public:
     void set_idle_unload(int idle_seconds, ModelReloadFn reload_fn, ModelUnloadFn unload_fn);
 
 private:
+    /// Self-pipe that ends the event loop's poll() early.
+    struct WakePipe {
+        int fds[2] = {-1, -1};
+        WakePipe();
+        ~WakePipe();
+        void notify();
+        void drain();
+    };
+
     // Maximum connections
     static constexpr int MAX_CONNECTIONS = 64;
 
@@ -160,6 +172,7 @@ private:
             std::chrono::steady_clock::now().time_since_epoch()).count();
     }
 
+    std::shared_ptr<WakePipe> _wake = std::make_shared<WakePipe>();
     int _server_fd = -1;
     std::string _addr;
     int _port = 0;

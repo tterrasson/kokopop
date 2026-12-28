@@ -8,6 +8,20 @@
 
 namespace kokopop {
 
+namespace {
+
+/// How often the worker looks again at requests held back by a full output
+/// queue. Their client still has MAX_PENDING chunks to play by then.
+constexpr std::chrono::milliseconds BACKPRESSURE_POLL{10};
+
+bool can_progress(RequestContext & ctx) {
+    return ctx.cancelled.load() ||
+           ctx.state.load() == RequestContext::State::PREPARING ||
+           ctx.output_has_room();
+}
+
+} // namespace
+
 SynthesisScheduler::SynthesisScheduler(Model & model)
     : _model(model)
 {
@@ -86,26 +100,38 @@ uint32_t SynthesisScheduler::next_request_id() {
     return _next_id.fetch_add(1);
 }
 
+void SynthesisScheduler::_finish(RequestContext & ctx, RequestContext::State state) {
+    ctx.state.store(state);
+    if (_on_output) _on_output();
+}
+
 void SynthesisScheduler::_worker_loop() {
     while (_running.load()) {
         std::shared_ptr<RequestContext> ctx;
         size_t queued_after_pop = 0;
         {
             std::unique_lock<std::mutex> lock(_queue_mutex);
-            _queue_cv.wait(lock, [&] {
-                return !_running.load() || !_pending.empty();
-            });
+            auto next = _pending.end();
+            while (_running.load()) {
+                next = std::find_if(_pending.begin(), _pending.end(),
+                                    [](const auto & p) { return can_progress(*p); });
+                if (next != _pending.end()) break;
+                if (_pending.empty()) {
+                    _queue_cv.wait(lock);
+                } else {
+                    _queue_cv.wait_for(lock, BACKPRESSURE_POLL);
+                }
+            }
             if (!_running.load()) break;
-            if (_pending.empty()) continue;
 
-            ctx = _pending.front();
-            _pending.pop_front();
+            ctx = std::move(*next);
+            _pending.erase(next);
             queued_after_pop = _pending.size();
         }
 
         // Check cancellation
         if (ctx->cancelled.load()) {
-            ctx->state.store(RequestContext::State::CANCELLED);
+            _finish(*ctx, RequestContext::State::CANCELLED);
             continue;
         }
 
@@ -128,7 +154,7 @@ void SynthesisScheduler::_worker_loop() {
                 !ctx->synthesis->finish_input(error) ||
                 !ctx->synthesis->prepare(error)) {
                 ctx->error = error.empty() ? "no chunks produced" : error;
-                ctx->state.store(RequestContext::State::ERROR);
+                _finish(*ctx, RequestContext::State::ERROR);
                 std::fprintf(stderr, "[scheduler] request #%u prepare failed: %s\n",
                             ctx->request_id, ctx->error.c_str());
                 continue;
@@ -137,7 +163,7 @@ void SynthesisScheduler::_worker_loop() {
 
             // Client may have disconnected during preparation
             if (ctx->cancelled.load()) {
-                ctx->state.store(RequestContext::State::CANCELLED);
+                _finish(*ctx, RequestContext::State::CANCELLED);
                 std::fprintf(stderr, "[scheduler] request #%u cancelled after prepare\n",
                             ctx->request_id);
                 continue;
@@ -155,31 +181,18 @@ void SynthesisScheduler::_worker_loop() {
 
         // ---- Phase 2: INFERRING (one chunk at a time) ----
         if (ctx->state.load() == RequestContext::State::INFERRING) {
-            // Back-pressure: if output queue full, re-enqueue at end
-            if (!ctx->output_has_room()) {
-                std::lock_guard<std::mutex> lock(_queue_mutex);
-                _pending.push_back(ctx);
-                continue;
-            }
-
-            // Check cancellation before expensive inference
-            if (ctx->cancelled.load()) {
-                ctx->state.store(RequestContext::State::CANCELLED);
-                continue;
-            }
-
             std::string error;
             int idx = ctx->chunks_completed.load();
             std::vector<SynthesisAudioChunk> chunks;
             if (!ctx->synthesis->next(1, queued_after_pop, chunks, error)) {
                 ctx->error = error.empty() ? "inference failed" : error;
-                ctx->state.store(RequestContext::State::ERROR);
+                _finish(*ctx, RequestContext::State::ERROR);
                 std::fprintf(stderr, "[scheduler] request #%u chunk %d failed: %s\n",
                             ctx->request_id, idx + 1, ctx->error.c_str());
                 continue;
             }
             if (chunks.empty()) {
-                ctx->state.store(RequestContext::State::DONE);
+                _finish(*ctx, RequestContext::State::DONE);
                 continue;
             }
 
@@ -200,11 +213,14 @@ void SynthesisScheduler::_worker_loop() {
                 }
 
                 if (is_last_chunk) {
-                    ctx->state.store(RequestContext::State::DONE);
+                    _finish(*ctx, RequestContext::State::DONE);
                     std::fprintf(stderr, "[scheduler] request #%u DONE\n", ctx->request_id);
                 } else {
-                    std::lock_guard<std::mutex> lock(_queue_mutex);
-                    _pending.push_back(ctx);
+                    {
+                        std::lock_guard<std::mutex> lock(_queue_mutex);
+                        _pending.push_back(ctx);
+                    }
+                    if (_on_output) _on_output();
                 }
             }
         }

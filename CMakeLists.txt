@@ -559,6 +559,7 @@ if(KOKOPOP_BUILD_TESTS)
   add_executable(kokopop_tests
     tests/test_main.cpp
     src/http/async_http_parser.cpp
+    src/http/async_server.cpp
     src/http/http_audio_stream_encoder.cpp
     src/http/http_response_writer.cpp
     src/http/http_server.cpp
