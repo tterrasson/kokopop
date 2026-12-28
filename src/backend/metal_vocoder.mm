@@ -667,15 +667,6 @@ struct MetalVocoderState {
     const float *   prev_out_addr       = nullptr;
     size_t          prev_out_bytes      = 0;
 
-    // Same-har cache. har_t (~1 MB) is uploaded by both stage callbacks
-    // every chunk; the second upload is redundant when the pointer+sentinels
-    // match. Sentinels are a cheap "data unchanged" check that survives
-    // allocator reuse for an unrelated tensor of the same length.
-    const float *   prev_har_addr       = nullptr;
-    size_t          prev_har_bytes      = 0;
-    uint64_t        prev_har_sentinel0  = 0;
-    uint64_t        prev_har_sentinel1  = 0;
-
     // Fused post_conv + iSTFT chain. Pipelines + scratch buffers used by
     // metal_vocoder_run_post_istft, encoded in a single command buffer.
     id<MTLComputePipelineState> istft_idft = nil;
@@ -1517,33 +1508,10 @@ bool metal_vocoder_run_stage(
             std::memcpy([x_in_buf contents], x_in_data, x_in_bytes);
         }
 
-        // Skip the redundant har upload when both stages see the same
-        // har_data. The 1 MB memcpy is meaningful at ~50 µs/chunk on M1.
-        // Cache is keyed on (CPU pointer, byte size, sentinels) AND the
-        // MTLBuffer identity: a freshly grown buffer has no data and must
-        // be re-uploaded even if the CPU sentinels match.
-        uint64_t har_sent0 = 0, har_sent1 = 0;
-        if (har_bytes >= 16) {
-            std::memcpy(&har_sent0, har_data, sizeof(uint64_t));
-            std::memcpy(&har_sent1,
-                        reinterpret_cast<const char *>(har_data) + har_bytes - sizeof(uint64_t),
-                        sizeof(uint64_t));
-        }
-        const bool har_hit =
-            (state->prev_har_addr != nullptr) &&
-            (state->prev_har_addr == har_data) &&
-            (state->prev_har_bytes == har_bytes) &&
-            (state->prev_har_sentinel0 == har_sent0) &&
-            (state->prev_har_sentinel1 == har_sent1) &&
-            (state->stage_har_buf == har_buf);  // same MTLBuffer instance
-        if (!har_hit) {
-            std::memcpy([har_buf contents], har_data, har_bytes);
-            state->prev_har_addr      = har_data;
-            state->prev_har_bytes     = har_bytes;
-            state->prev_har_sentinel0 = har_sent0;
-            state->prev_har_sentinel1 = har_sent1;
-        }
-
+        // Uploaded by both stages of a chunk. Nothing cheap tells one chunk's
+        // harmonics from the next: same-length chunks get the same address, and
+        // the edges are identical whenever both begin and end unvoiced.
+        std::memcpy([har_buf contents], har_data, har_bytes);
         std::memcpy([sp_buf   contents], style_projs_packed,  proj_bytes);
 
         id<MTLCommandBuffer> cmd = [state->queue commandBuffer];
