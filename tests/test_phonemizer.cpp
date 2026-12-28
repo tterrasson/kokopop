@@ -231,3 +231,18 @@ TEST_CASE("phonemizer_reads_past_a_clause_without_phonemes") {
     REQUIRE(kokopop::phonemize_text("( )\n\nHello world", "af_heart", phonemes, error));
     CHECK(phonemes.find("hᵊlˈO wˈɜɹld") != std::string::npos);
 }
+
+TEST_CASE("phonemize_text_does_not_pause_inside_numbers_and_abbreviations") {
+    const auto speak = [](const std::string & text) {
+        std::string phonemes, error;
+        REQUIRE(kokopop::phonemize_text(text, "af_heart", phonemes, error));
+        return phonemes;
+    };
+    CHECK_EQ(speak("3.14 today."), std::string("θɹˈi pYnt wˈʌn fˈɔɹ tədˈA."));
+    CHECK_EQ(speak("1,000 dollars."), std::string("wˈʌn θˈWzənd dˈɑləɹz."));
+    CHECK_EQ(speak("Mr. Smith."), std::string("mˈɪstəɹ smˈɪθ."));
+    CHECK_EQ(speak("example.com"), std::string("ɛɡzˈæmpᵊl dˈɑt kˈɑm"));
+    // What ends a sentence or a clause still does.
+    CHECK_EQ(speak("In 2. Now 3, 4."), std::string("ɪn tˈu. nˈW θɹˈi, fˈɔɹ."));
+    CHECK_EQ(speak("At 5 p.m.").back(), '.');
+}

@@ -186,7 +186,8 @@ bool make_unit(const std::string & text, const Frontend & fe, Unit & out, std::s
 }
 
 std::string ensure_terminal_sentence_boundary(std::string text) {
-    if (infer_boundary_type(text) == Boundary::None) {
+    // A closing "etc." already ends the sentence once its placeholder is a dot.
+    if (infer_boundary_type(restore_protected(text)) == Boundary::None) {
         text.push_back('.');
     }
     return text;
@@ -391,7 +392,10 @@ void prepare_segment_units(const StyledSegment & segment, const ChunkConfig & co
         return;
     }
     normalized = ensure_terminal_sentence_boundary(std::move(normalized));
-    for (const auto & raw : split_into_candidate_units(normalized)) {
+    for (const auto & candidate : split_into_candidate_units(normalized)) {
+        // The placeholders only had to survive sentence splitting: from here on
+        // the text is spoken, and "<DECIMAL_DOT>" would be read out loud.
+        const std::string raw = restore_protected(candidate);
         std::vector<Unit> made;
         Unit u;
         std::string unit_error;

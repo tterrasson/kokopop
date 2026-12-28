@@ -360,3 +360,33 @@ TEST_CASE("chunk_text_whitespace_only_reports_an_error") {
     CHECK(chunks.empty());
     CHECK(!error.empty());  // e.g. "text contains no speakable content"
 }
+
+// ---- Dot placeholders stop at the splitter ----
+
+TEST_CASE("chunk_text_never_hands_dot_placeholders_to_the_phonemizer") {
+    std::vector<std::string> spoken;
+    auto phonemize = [&spoken](const std::string & text, std::string & phonemes,
+                               std::string &) {
+        spoken.push_back(text);
+        phonemes = text;
+        return true;
+    };
+    auto tokenize = [](const std::string & phonemes, std::vector<uint32_t> & ids,
+                       std::string &) {
+        ids.assign(phonemes.size(), 1);
+        return true;
+    };
+
+    std::string error;
+    auto chunks = kokopop::chunk_text(
+        "Mr. Smith paid 3.14 on example.com today. See Fig. 2, etc.",
+        kokopop::make_long_form_config(), phonemize, tokenize, {}, error);
+
+    // Still split where the sentences end, and nowhere else.
+    REQUIRE_EQ(spoken.size(), 3u);
+    CHECK_EQ(spoken[0], std::string("Mr. Smith paid 3.14 on example.com today."));
+    CHECK_EQ(spoken[1], std::string("See Fig. 2,"));
+    CHECK_EQ(spoken[2], std::string("etc."));
+    REQUIRE_EQ(chunks.size(), 1u);
+    CHECK_EQ(chunks.front().boundary_after, kokopop::Boundary::Sentence);
+}

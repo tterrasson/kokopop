@@ -209,6 +209,10 @@ static size_t find_abbr(const std::string & s, size_t dot_pos) {
     return std::string::npos;
 }
 
+bool is_abbreviation_dot(const std::string & text, size_t pos) {
+    return find_abbr(text, pos) != std::string::npos;
+}
+
 /// Is this dot a potential "intermediate" dot of any multi-dot abbreviation?
 /// (i.e. it could be the 1st of 2 dots, but not yet the final dot.)
 /// If so, we should NOT treat it as a URL dot.

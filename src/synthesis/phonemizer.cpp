@@ -1,6 +1,7 @@
 #include "phonemizer.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <cstdio>
 #include <cstdlib>
@@ -10,6 +11,7 @@
 
 #include <espeak-ng/speak_lib.h>
 
+#include "synthesis/chunker/text_normalizer.h"
 #include "synthesis/g2p/zh_g2p.h"
 #include "core/utf8.h"
 
@@ -19,6 +21,28 @@ namespace {
 bool is_prosody_punctuation(std::string_view ch) {
     return ch == ";" || ch == ":" || ch == "," || ch == "." || ch == "!" ||
            ch == "?" || ch == "—" || ch == "…";
+}
+
+/// Is the punctuation at `pos` part of a number or a word ("3.14", "1,000",
+/// "10:30", "example.com", "Mr. Smith") rather than a pause? eSpeak knows how to
+/// read those, but only if it is handed the whole of them.
+bool is_inside_token(const std::string & text, size_t pos) {
+    const char c = text[pos];
+    if ((c != '.' && c != ',' && c != ':') || pos == 0 || pos + 1 >= text.size()) {
+        return false;
+    }
+    const unsigned char prev = static_cast<unsigned char>(text[pos - 1]);
+    const unsigned char next = static_cast<unsigned char>(text[pos + 1]);
+    if (std::isdigit(prev) && std::isdigit(next)) {
+        return true;
+    }
+    if (c != '.') {
+        return false;
+    }
+    // An abbreviation that closes the text also closes its sentence.
+    return (std::isalnum(prev) && std::isalnum(next)) ||
+           (is_abbreviation_dot(text, pos) &&
+            text.find_first_not_of(" \t\r\n", pos + 1) != std::string::npos);
 }
 
 void append_part(std::string & out, const std::string & part) {
@@ -432,7 +456,7 @@ bool phonemize_text(const std::string & text,
             }
 
             std::string_view ch(text.data() + start, len);
-            if (is_prosody_punctuation(ch)) {
+            if (is_prosody_punctuation(ch) && !is_inside_token(text, start)) {
                 const bool had_content = !fragment.empty();
                 phonemize_fragment(fragment, out);
                 fragment.clear();
