@@ -18,6 +18,7 @@ struct MockAudioQueue {
     std::thread worker;
 };
 static std::atomic<size_t> played{0};
+static std::atomic<size_t> audible_buffers{0};
 static bool fail_start = false;
 static bool disposed_while_running = false;
 OSStatus AudioQueueNewOutput(const AudioStreamBasicDescription *, AudioQueueOutputCallback cb,
@@ -55,8 +56,10 @@ OSStatus AudioQueueStart(AudioQueueRef q, const void *) {
             }
             if (b && q->running) {
                 const auto * pcm = static_cast<int16_t *>(b->mAudioData);
+                const size_t before = played;
                 for (size_t i = 0; i < b->mAudioDataByteSize / 2; ++i)
                     if (pcm[i] != 0) ++played;
+                if (played != before) ++audible_buffers;
                 q->callback(q->user, q, b);
             }
         }
@@ -98,6 +101,20 @@ TEST_CASE("Core Audio drains every sample, including a partial final buffer") {
             playback.stop();
         }
     }
+}
+TEST_CASE("Core Audio fills its buffers across small writes") {
+    // kokopop_play writes 1024 samples at a time. One write per buffer would
+    // leave 43 ms in each 100 ms buffer, and less than half the safety margin.
+    played = 0;
+    audible_buffers = 0;
+    kokopop::CoreAudioPlayback playback;
+    std::vector<float> samples(1024);
+    for (size_t i = 0; i < samples.size(); ++i) samples[i] = 0.1f + 0.0005f * static_cast<float>(i);
+    REQUIRE(playback.start(24000));
+    for (int i = 0; i < 300; ++i) playback.write(samples.data(), samples.size());
+    playback.stop();
+    CHECK(played == 300 * samples.size());
+    CHECK(audible_buffers < 200);  // 128 when full, 300 with one write each
 }
 TEST_CASE("Core Audio handles empty playback, restart and failed start") {
     kokopop::CoreAudioPlayback playback;

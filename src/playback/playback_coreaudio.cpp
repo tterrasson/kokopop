@@ -118,10 +118,10 @@ bool CoreAudioPlayback::start(int sample_rate) {
 }
 
 void CoreAudioPlayback::write(const float * samples, size_t n) {
-    if (!queue_ || !samples || n == 0) return;
+    if (!samples || n == 0) return;
 
     std::lock_guard<std::mutex> lock(data_mutex_);
-    if (done_) return;
+    if (!queue_ || done_) return;
     data_queue_.emplace(samples, samples + n);
     pb_log("write: +%zu samples (total queued chunks: %zu)\n", n, data_queue_.size());
     data_cv_.notify_one();
@@ -227,23 +227,26 @@ void CoreAudioPlayback::callback(void * userData,
 void CoreAudioPlayback::fill_and_enqueue(AudioQueueBufferRef buffer) {
     if (!buffer || !queue_) return;
 
-    std::vector<float> samples;
-    while (!data_queue_.empty()) {
-        auto & front = data_queue_.front();
-        if (!front.empty()) {
-            size_t take = std::min(front.size(), static_cast<size_t>(buffer_size_samples_));
-            samples.insert(samples.end(), front.begin(), front.begin() + take);
-            front.erase(front.begin(), front.begin() + take);
-            if (front.empty()) {
-                data_queue_.pop();
-            }
-            break;
-        } else {
+    // Fill the whole buffer, across writes: one holding only the end of a chunk
+    // plays out early and eats into the time left to refill the others.
+    auto * pcm = static_cast<int16_t *>(buffer->mAudioData);
+    const size_t capacity = static_cast<size_t>(buffer_size_samples_);
+    size_t filled = 0;
+    while (filled < capacity && !data_queue_.empty()) {
+        const auto & front = data_queue_.front();
+        const size_t take = std::min(front.size() - front_offset_, capacity - filled);
+        for (size_t i = 0; i < take; ++i) {
+            pcm[filled + i] = static_cast<int16_t>(float_to_s16(front[front_offset_ + i]));
+        }
+        filled += take;
+        front_offset_ += take;
+        if (front_offset_ == front.size()) {
             data_queue_.pop();
+            front_offset_ = 0;
         }
     }
 
-    if (samples.empty()) {
+    if (filled == 0) {
         std::memset(buffer->mAudioData, 0, buffer_size_samples_ * 2);
         buffer->mAudioDataByteSize = buffer_size_samples_ * 2;
         AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr);
@@ -251,17 +254,10 @@ void CoreAudioPlayback::fill_and_enqueue(AudioQueueBufferRef buffer) {
         return;
     }
 
-    // Convert float32 to int16
-    std::vector<int16_t> pcm(samples.size());
-    for (size_t i = 0; i < samples.size(); ++i) {
-        pcm[i] = static_cast<int16_t>(float_to_s16(samples[i]));
-    }
-
-    buffer->mAudioDataByteSize = static_cast<UInt32>(samples.size() * sizeof(int16_t));
-    std::memcpy(buffer->mAudioData, pcm.data(), buffer->mAudioDataByteSize);
+    buffer->mAudioDataByteSize = static_cast<UInt32>(filled * sizeof(int16_t));
     AudioQueueEnqueueBuffer(queue_, buffer, 0, nullptr);
     pb_log("fill_and_enqueue: %zu samples (%d bytes)\n",
-           samples.size(), buffer->mAudioDataByteSize);
+           filled, buffer->mAudioDataByteSize);
 }
 
 } // namespace kokopop

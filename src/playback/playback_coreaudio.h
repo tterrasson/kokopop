@@ -38,6 +38,7 @@ private:
     std::condition_variable data_cv_;      // used by wait()
     std::condition_variable drain_cv_;     // used by stop() to wait for drain
     std::queue<std::vector<float>> data_queue_;
+    size_t front_offset_ = 0;  // samples of data_queue_.front() already enqueued
     bool running_ = false;
     bool done_ = false;       // no more write() calls will happen
     bool drained_ = false;    // callback confirmed all data has been enqueued
