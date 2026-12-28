@@ -31,20 +31,43 @@ void append_part(std::string & out, const std::string & part) {
     out += part;
 }
 
-bool phonemize_fragment(const std::string & text, std::string & out) {
-    const char * input = text.c_str();
-    const void * input_ptr = input;
-    for (;;) {
-        const char * p = espeak_TextToPhonemes(&input_ptr, espeakCHARS_UTF8, espeakPHONEMES_IPA);
-        if (p == nullptr || *p == '\0') {
+/// Calls `on_clause(phonemes, terminator)` for every clause of `text`. The
+/// caller holds the session mutex and has selected the voice.
+///
+/// eSpeak looks two characters ahead to find the end of a clause. When the text
+/// ends there ("Mr. X"), it reports the input as consumed while the lookahead
+/// is still sitting in a static, from where it would be spoken at the start of
+/// the *next* utterance, whoever asks for it. Reading on from an empty string
+/// hands it over here instead.
+template <typename F>
+void for_each_clause(const std::string & text, int phoneme_mode, F && on_clause) {
+    int terminator = 0;
+    const void * input = text.c_str();
+    while (input != nullptr) {
+        const char * part = espeak_TextToPhonemesWithTerminator(
+            &input, espeakCHARS_UTF8, phoneme_mode, &terminator);
+        if (part == nullptr) {
             break;
         }
-        append_part(out, p);
-        if (input_ptr == nullptr || static_cast<const char *>(input_ptr)[0] == '\0') {
-            break;
-        }
+        on_clause(part, terminator);
     }
-    return true;
+    for (;;) {
+        const void * drained = "";
+        const char * part = espeak_TextToPhonemesWithTerminator(
+            &drained, espeakCHARS_UTF8, phoneme_mode, &terminator);
+        if (part == nullptr || *part == '\0') {
+            break;
+        }
+        on_clause(part, terminator);
+    }
+}
+
+void phonemize_fragment(const std::string & text, std::string & out) {
+    if (text.empty()) {
+        return;
+    }
+    for_each_clause(text, espeakPHONEMES_IPA,
+                    [&out](const char * part, int) { append_part(out, part); });
 }
 
 // ─── Single-pass phoneme normalization ───────────────────────────────
@@ -299,21 +322,8 @@ bool espeak_phonemize_raw(const std::string & text,
         return false;
     }
 
-    const char * input = text.c_str();
-    const void * input_ptr = input;
-    for (;;) {
-        const char * part = espeak_TextToPhonemes(&input_ptr, espeakCHARS_UTF8, phoneme_mode);
-        if (part == nullptr || *part == '\0') {
-            break;
-        }
-        if (!phonemes.empty() && phonemes.back() != ' ') {
-            phonemes.push_back(' ');
-        }
-        phonemes += part;
-        if (input_ptr == nullptr || static_cast<const char *>(input_ptr)[0] == '\0') {
-            break;
-        }
-    }
+    for_each_clause(text, phoneme_mode,
+                    [&phonemes](const char * part, int) { append_part(phonemes, part); });
     return true;
 }
 
@@ -340,14 +350,7 @@ bool espeak_phonemize_piper(const std::string & text,
         return false;
     }
 
-    const void * input = text.c_str();
-    while (input != nullptr) {
-        int terminator = 0;
-        const char * raw = espeak_TextToPhonemesWithTerminator(
-            &input, espeakCHARS_UTF8, espeakPHONEMES_IPA, &terminator);
-        if (raw == nullptr) {
-            break;
-        }
+    for_each_clause(text, espeakPHONEMES_IPA, [&phonemes](const char * raw, int terminator) {
         // Piper removes nonempty parenthesized language flags from the IPA,
         // not from the source text. Do not discard an unmatched parenthesis.
         const std::string_view part(raw);
@@ -374,7 +377,7 @@ bool espeak_phonemize_piper(const std::string & text,
         case 0x4001e: phonemes += ": "; break;
         case 0x4101e: phonemes += "; "; break;
         }
-    }
+    });
     if (phonemes.empty()) {
         error = "phonemization produced nothing for: " + text;
         return false;

@@ -206,3 +206,28 @@ TEST_CASE("phonemizer_same_voice_same_text_is_deterministic") {
     CHECK(kokopop::phonemize_text("Hello world", "af_heart", p2, error));
     CHECK_EQ(p1, p2);
 }
+
+// ---- Clause reading: eSpeak's lookahead outlives the call ----
+
+TEST_CASE("phonemizer_keeps_a_final_single_character_out_of_the_next_utterance") {
+    // eSpeak ends the first clause with "X" already read ahead. It used to be
+    // dropped here and spoken at the start of whatever came next.
+    std::string phonemes, reference, error;
+    REQUIRE(kokopop::phonemize_text("cats", "af_heart", reference, error));
+
+    REQUIRE(kokopop::phonemize_text("Hello\n\nX", "af_heart", phonemes, error));
+    CHECK_EQ(phonemes, std::string("hᵊlˈO ˈɛks"));
+    REQUIRE(kokopop::phonemize_text("cats", "af_heart", phonemes, error));
+    CHECK_EQ(phonemes, reference);
+
+    REQUIRE(kokopop::espeak_phonemize_piper("Hello\n\nX", "en-us", phonemes, error));
+    CHECK(phonemes.find("ˈɛks") != std::string::npos);
+    REQUIRE(kokopop::phonemize_text("cats", "af_heart", phonemes, error));
+    CHECK_EQ(phonemes, reference);
+}
+
+TEST_CASE("phonemizer_reads_past_a_clause_without_phonemes") {
+    std::string phonemes, error;
+    REQUIRE(kokopop::phonemize_text("( )\n\nHello world", "af_heart", phonemes, error));
+    CHECK(phonemes.find("hᵊlˈO wˈɜɹld") != std::string::npos);
+}
