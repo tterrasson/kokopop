@@ -1,5 +1,7 @@
 #include "kokoro.h"
 #include "lstm_fused.h"
+#include "adain_snake_kernel.h"
+#include "conv1d_kernel.h"
 
 #ifdef KOKOPOP_HAS_OPENCL
 #include <ggml-opencl.h>
@@ -725,6 +727,64 @@ static ggml_tensor * conv1d_direct(
     return ggml_reshape_3d(ctx, out, out->ne[0], oc, n);
 }
 
+static bool prefers_direct_conv(const KokoroArch * model) {
+    return model != nullptr && model->backend != nullptr && model->backend->prefers_direct_conv();
+}
+
+#ifdef KOKOPOP_HAS_CONV1D_KERNEL
+
+static void conv1d_kernel_callback(ggml_tensor * dst, int /*ith*/, int /*nth*/, void * userdata) {
+    auto * params = static_cast<conv1d_kernel::Params *>(userdata);
+    const ggml_tensor * weight = dst->src[1];
+    conv1d_kernel::run(params->shape, static_cast<const float *>(dst->src[0]->data),
+                       weight->data, weight->type, static_cast<float *>(dst->data), params->next);
+}
+
+// Emits the convolution as one custom op over conv1d_kernel. Returns nullptr
+// when it does not apply, and the caller falls back to im2col + mul_mat.
+static ggml_tensor * conv1d_cpu_kernel(
+    ggml_context * ctx,
+    KokoroArch & model,
+    ggml_tensor * weight,
+    ggml_tensor * input,
+    int stride,
+    int padding,
+    int dilation,
+    int kernel_size) {
+
+    // Metal keeps its weights in host memory by default, which is where the
+    // scheduler then runs its convolutions.
+    if ((model.backend_type != KOKOPOP_BACKEND_CPU && model.backend_type != KOKOPOP_BACKEND_METAL) ||
+        weight->buffer == nullptr || !ggml_backend_buffer_is_host(weight->buffer)) {
+        return nullptr;
+    }
+    if (stride != 1 || input->type != GGML_TYPE_F32 || !ggml_is_contiguous(input) ||
+        ggml_n_dims(input) > 2 || !ggml_is_contiguous(weight) ||
+        (weight->type != GGML_TYPE_F16 && weight->type != GGML_TYPE_F32)) {
+        return nullptr;
+    }
+
+    // weight is [K, IC, OC] or the same data as [IC * K, OC].
+    conv1d_kernel::Shape s;
+    s.il       = input->ne[0];
+    s.ic       = input->ne[1];
+    s.k        = kernel_size;
+    s.dilation = dilation;
+    s.padding  = padding;
+    s.ol       = s.il + 2 * s.padding - s.dilation * (s.k - 1);
+    s.oc       = ggml_nelements(weight) / (s.k * s.ic);
+    if (s.oc * s.k * s.ic != ggml_nelements(weight) || s.ol <= 0) {
+        return nullptr;
+    }
+
+    model.conv1d_params.emplace_back(s);
+    ggml_tensor * args[2] = {input, weight};
+    return ggml_custom_4d(ctx, GGML_TYPE_F32, s.ol, s.oc, 1, 1, args, 2,
+                          conv1d_kernel_callback, GGML_N_TASKS_MAX, &model.conv1d_params.back());
+}
+
+#endif // KOKOPOP_HAS_CONV1D_KERNEL
+
 ggml_tensor * conv1d(
     ggml_context * ctx,
     ggml_tensor * weight,
@@ -733,11 +793,20 @@ ggml_tensor * conv1d(
     int padding,
     int dilation,
     int kernel_size,
-    bool direct) {
+    KokoroArch * model) {
 
     GGML_ASSERT(kernel_size > 0);
 
-    if (direct) {
+#ifdef KOKOPOP_HAS_CONV1D_KERNEL
+    if (model != nullptr) {
+        ggml_tensor * out = conv1d_cpu_kernel(ctx, *model, weight, input, stride, padding, dilation, kernel_size);
+        if (out != nullptr) {
+            return out;
+        }
+    }
+#endif
+
+    if (prefers_direct_conv(model)) {
         ggml_tensor * out = conv1d_direct(ctx, weight, input, stride, padding, dilation, kernel_size);
         if (out != nullptr) {
             return out;
@@ -774,7 +843,7 @@ ggml_tensor * conv1d_chfirst(
     int padding,
     int dilation,
     int kernel_size,
-    bool direct) {
+    KokoroArch * model) {
 
     GGML_ASSERT(kernel_size > 0);
 
@@ -782,8 +851,8 @@ ggml_tensor * conv1d_chfirst(
         (weight->ne[2] > 1) ||
         (weight->ne[0] == kernel_size);
 
-    if (direct || kernel_is_3d || weight->type == GGML_TYPE_F16) {
-        ggml_tensor * out = conv1d(ctx, weight, input, stride, padding, dilation, kernel_size, direct);
+    if (prefers_direct_conv(model) || kernel_is_3d || weight->type == GGML_TYPE_F16) {
+        ggml_tensor * out = conv1d(ctx, weight, input, stride, padding, dilation, kernel_size, model);
         return ggml_cont(ctx, ggml_transpose(ctx, out));
     }
 
@@ -977,11 +1046,6 @@ ggml_tensor * adain_1d(
     return adain_1d(ctx, x, style, AdaIn1dWeights{nw, nb, gw, gb, bw, bb});
 }
 
-// Shorthand for the convolution policy of the active backend.
-static bool direct_conv(const KokoroArch & model) {
-    return model.backend != nullptr && model.backend->prefers_direct_conv();
-}
-
 ggml_tensor * graph_leaky_relu(ggml_context * ctx, const KokoroArch & model, ggml_tensor * x, float slope) {
     if (model.backend == nullptr || model.backend->has_leaky_relu()) {
         return ggml_leaky_relu(ctx, x, slope, false);
@@ -1043,7 +1107,7 @@ ggml_tensor * adain_resblk1d(
         }
     }
 
-    cur = add_channel_bias(ctx, conv1d(ctx, conv1, cur, 1, 1, 1, 3, direct_conv(model)), conv1_b);
+    cur = add_channel_bias(ctx, conv1d(ctx, conv1, cur, 1, 1, 1, 3, &model), conv1_b);
 
     cur = cached != nullptr
         ? adain_1d(ctx, cur, style, cached->norm2)
@@ -1053,12 +1117,12 @@ ggml_tensor * adain_resblk1d(
     }
 
     cur = graph_leaky_relu(ctx, model, cur, 0.2f);
-    cur = add_channel_bias(ctx, conv1d(ctx, conv2, cur, 1, 1, 1, 3, direct_conv(model)), conv2_b);
+    cur = add_channel_bias(ctx, conv1d(ctx, conv2, cur, 1, 1, 1, 3, &model), conv2_b);
 
     ggml_tensor * residual = maybe_upsample_nearest(ctx, x, upsample);
     ggml_tensor * conv1x1 = cached != nullptr ? cached->conv1x1_w : model.cached_tensor(prefix + ".conv1x1.weight");
     if (conv1x1 != nullptr) {
-        residual = conv1d(ctx, conv1x1, residual, 1, 0, 1, 1, direct_conv(model));
+        residual = conv1d(ctx, conv1x1, residual, 1, 0, 1, 1, &model);
     }
 
     return ggml_scale(ctx, ggml_add(ctx, cur, residual), KOKOPOP_INV_SQRT2);
@@ -1067,6 +1131,52 @@ ggml_tensor * adain_resblk1d(
 // ---------------------------------------------------------------------------
 // Generator ResBlock
 // ---------------------------------------------------------------------------
+
+static void adain_snake_callback(ggml_tensor * dst, int /*ith*/, int /*nth*/, void * userdata) {
+    auto & next = *static_cast<std::atomic<int64_t> *>(userdata);
+    const auto arg = [dst](int i) { return static_cast<const float *>(dst->src[i]->data); };
+    const int64_t n = dst->ne[0];
+    for (int64_t c = next.fetch_add(1, std::memory_order_relaxed); c < dst->ne[1];
+         c = next.fetch_add(1, std::memory_order_relaxed)) {
+        adain_snake_kernel::run_channel(
+            static_cast<float *>(dst->data) + c * n, arg(0) + c * n, n,
+            {arg(1)[c], arg(2)[c], arg(3)[c], arg(4)[c], arg(5)[c]});
+    }
+}
+
+// AdaIN then Snake1D as one pass per channel on the CPU backend, as separate
+// ops everywhere else.
+static ggml_tensor * adain_snake(
+    ggml_context * ctx,
+    KokoroArch * model,
+    ggml_tensor * x,
+    ggml_tensor * style,
+    const AdaIn1dWeights & w,
+    ggml_tensor * alpha,
+    const std::string & alpha_name,
+    std::string & error,
+    bool fused_snake) {
+
+    if (model != nullptr && model->backend_type == KOKOPOP_BACKEND_CPU) {
+        ggml_tensor * args[6] = {
+            x, w.norm_w, w.norm_b,
+            linear(ctx, w.gamma_w, w.gamma_b, style),
+            linear(ctx, w.beta_w,  w.beta_b,  style),
+            alpha,
+        };
+        bool fits = ggml_n_dims(x) <= 2;
+        for (int i = 0; i < 6; ++i) {
+            fits = fits && args[i]->type == GGML_TYPE_F32 && ggml_is_contiguous(args[i]) &&
+                   (i == 0 || ggml_nelements(args[i]) == x->ne[1]);
+        }
+        if (fits) {
+            model->channel_counters.emplace_back(0);
+            return ggml_custom_4d(ctx, GGML_TYPE_F32, x->ne[0], x->ne[1], 1, 1, args, 6,
+                                  adain_snake_callback, GGML_N_TASKS_MAX, &model->channel_counters.back());
+        }
+    }
+    return snake1d_impl(ctx, adain_1d(ctx, x, style, w), alpha, alpha_name, error, fused_snake);
+}
 
 ggml_tensor * graph_generator_resblock(
     ggml_context * ctx,
@@ -1077,31 +1187,31 @@ ggml_tensor * graph_generator_resblock(
     const GeneratorResblockWeights & weights,
     std::string & error,
     bool fused_snake,
-    bool direct) {
+    KokoroArch * model) {
 
     for (int i = 0; i < 3; ++i) {
         const size_t idx = static_cast<size_t>(i);
 
-        ggml_tensor * cur = adain_1d(ctx, x, style, weights.adain1[idx]);
-        cur = snake1d_impl(ctx, cur, weights.alpha1[idx], prefix + ".alpha1." + std::to_string(i), error, fused_snake);
+        ggml_tensor * cur = adain_snake(ctx, model, x, style, weights.adain1[idx], weights.alpha1[idx],
+                                        prefix + ".alpha1." + std::to_string(i), error, fused_snake);
         if (cur == nullptr) {
             return nullptr;
         }
 
         cur = add_channel_bias(
             ctx,
-            conv1d(ctx, weights.convs1_w[idx], cur, 1, weights.paddings[idx], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, direct),
+            conv1d(ctx, weights.convs1_w[idx], cur, 1, weights.paddings[idx], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, model),
             weights.convs1_b[idx]);
 
-        cur = adain_1d(ctx, cur, style, weights.adain2[idx]);
-        cur = snake1d_impl(ctx, cur, weights.alpha2[idx], prefix + ".alpha2." + std::to_string(i), error, fused_snake);
+        cur = adain_snake(ctx, model, cur, style, weights.adain2[idx], weights.alpha2[idx],
+                          prefix + ".alpha2." + std::to_string(i), error, fused_snake);
         if (cur == nullptr) {
             return nullptr;
         }
 
         cur = add_channel_bias(
             ctx,
-            conv1d(ctx, weights.convs2_w[idx], cur, 1, kernel_size / 2, 1, kernel_size, direct),
+            conv1d(ctx, weights.convs2_w[idx], cur, 1, kernel_size / 2, 1, kernel_size, model),
             weights.convs2_b[idx]);
 
         x = ggml_add(ctx, x, cur);
@@ -1149,7 +1259,7 @@ ggml_tensor * graph_generator_resblock(
             error,
             model.backend_type == KOKOPOP_BACKEND_CPU ||
                 model.backend_type == KOKOPOP_BACKEND_OPENCL,
-            direct_conv(model));
+            &model);
     }
 
     int paddings[3];
@@ -1177,7 +1287,7 @@ ggml_tensor * graph_generator_resblock(
 
         cur = add_channel_bias(
             ctx,
-            conv1d(ctx, conv1_w, cur, 1, paddings[i], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, direct_conv(model)),
+            conv1d(ctx, conv1_w, cur, 1, paddings[i], KOKOPOP_RESBLOCK_DILATIONS[i], kernel_size, &model),
             conv1_b);
 
         cur = adain_1d(ctx, model, cur, style, prefix + ".adain2." + std::to_string(i), error);
@@ -1198,7 +1308,7 @@ ggml_tensor * graph_generator_resblock(
 
         cur = add_channel_bias(
             ctx,
-            conv1d(ctx, conv2_w, cur, 1, kernel_size / 2, 1, kernel_size, direct_conv(model)),
+            conv1d(ctx, conv2_w, cur, 1, kernel_size / 2, 1, kernel_size, &model),
             conv2_b);
 
         x = ggml_add(ctx, x, cur);
@@ -1604,7 +1714,7 @@ ggml_tensor * text_encoder(
         ggml_tensor * input_tw = ggml_cont(ctx, ggml_transpose(ctx, cur));
         cur = add_channel_bias(
             ctx,
-            conv1d_chfirst(ctx, conv_w, input_tw, 1, 2, 1, 5, direct_conv(model)),
+            conv1d_chfirst(ctx, conv_w, input_tw, 1, 2, 1, 5, &model),
             conv_b);
         cur = ggml_add(ctx, ggml_mul(ctx, ggml_norm(ctx, cur, 1e-5f), norm_w), norm_b);
         cur = graph_leaky_relu(ctx, model, cur, 0.2f);

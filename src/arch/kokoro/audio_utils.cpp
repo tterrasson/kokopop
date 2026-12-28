@@ -599,8 +599,6 @@ bool ggml_generator(
     std::vector<float> & audio,
     std::string & error) {
 
-    const bool direct = model.backend != nullptr && model.backend->prefers_direct_conv();
-
     const int64_t har_len = decoder.length * 60 + 1;
 
     std::vector<float> & har_data = model.tmp_stft_har_f32;
@@ -629,6 +627,8 @@ bool ggml_generator(
 
     ggml_tensor * x = decoder_input;
 
+    model.conv1d_params.clear();
+    model.channel_counters.clear();
     model.metal_vocoder_convt_params.clear();
     model.metal_vocoder_convt_params.reserve(4);
     model.metal_vocoder_resblock_params.clear();
@@ -710,7 +710,7 @@ bool ggml_generator(
 
         ggml_tensor * x_source = add_channel_bias(
             ctx,
-            conv1d(ctx, noise_conv_w[stage], har_t, sp.noise_stride, sp.noise_padding, 1, sp.noise_kernel, direct),
+            conv1d(ctx, noise_conv_w[stage], har_t, sp.noise_stride, sp.noise_padding, 1, sp.noise_kernel, &model),
             noise_conv_b[stage]);
         if (post_stats) {
             x_source = ggml_cont(ctx, x_source);
@@ -821,7 +821,7 @@ bool ggml_generator(
             return false;
         }
 
-        post = add_channel_bias(ctx, conv1d(ctx, post_w_tensor, x, 1, 3, 1, 7, direct), post_b_tensor);
+        post = add_channel_bias(ctx, conv1d(ctx, post_w_tensor, x, 1, 3, 1, 7, &model), post_b_tensor);
         post = ggml_cont(ctx, post);
         ggml_set_name(post, "kokopop_generator_post");
         ggml_set_output(post);

@@ -47,11 +47,12 @@ ggml_tensor * add_channel_bias(ggml_context * ctx, ggml_tensor * x, ggml_tensor 
 // case the mathematically identical relu(x) - slope*relu(-x) is emitted so the
 // tensor stays on the device (see Backend::has_leaky_relu).
 ggml_tensor * graph_leaky_relu(ggml_context * ctx, const KokoroArch & model, ggml_tensor * x, float slope);
-// direct=true asks for a single CONV_2D node instead of im2col + mul_mat; see
-// Backend::prefers_direct_conv. Silently falls back when the shapes do not fit.
+// `model` selects the active backend's convolution path: a single CONV_2D node
+// (Backend::prefers_direct_conv) or the CPU kernel of conv1d_kernel.h. Without
+// it, or when the shapes and types do not fit, im2col + mul_mat.
 ggml_tensor * conv1d(
     ggml_context * ctx, ggml_tensor * weight, ggml_tensor * input,
-    int stride, int padding, int dilation, int kernel_size, bool direct = false);
+    int stride, int padding, int dilation, int kernel_size, KokoroArch * model = nullptr);
 ggml_tensor * conv_transpose1d_crop(
     ggml_context * ctx,
     ggml_tensor * weight,
@@ -122,7 +123,7 @@ ggml_tensor * graph_generator_resblock(
     const GeneratorResblockWeights & weights,
     std::string & error,
     bool fused_snake = false,
-    bool direct = false);
+    KokoroArch * model = nullptr);
 ggml_tensor * graph_generator_resblock(
     ggml_context * ctx,
     KokoroArch & model,

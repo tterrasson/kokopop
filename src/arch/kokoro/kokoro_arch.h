@@ -13,10 +13,12 @@
 
 #include "model/arch.h"
 #include "model/model.h"
+#include "arch/kokoro/conv1d_kernel.h"
 #include "arch/kokoro/lstm_fused.h"
 #include "audio/istft.h"
 
 #include <array>
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <deque>
@@ -223,6 +225,11 @@ struct KokoroArch final : ModelArch {
     // them stable as more entries are added, until graph execution completes.
     // See graph_ops.cpp::lstm_direction.
     std::deque<struct LstmCustomParams> lstm_custom_params;
+
+    // Same lifetime rule, for the CPU kernels of graph_ops.cpp: the geometry of
+    // each convolution, and the next channel each fused AdaIN + Snake hands out.
+    std::deque<conv1d_kernel::Params> conv1d_params;
+    std::deque<std::atomic<int64_t>>  channel_counters;
 
     // Scratch storage for experimental Metal vocoder custom-op parameters.
     // Reserved before building the generator graph so userdata pointers remain
