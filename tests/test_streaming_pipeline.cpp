@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -177,4 +178,27 @@ TEST_CASE("synthesis_scheduler_adaptative_delivers_chunks_in_order") {
     for (size_t i = 1; i < indices.size(); ++i) {
         CHECK_LT(indices[i - 1], indices[i]);
     }
+}
+
+TEST_CASE("synthesis_scheduler_stop_cannot_miss_the_worker") {
+    // stop() used to notify without the queue mutex: a worker caught between
+    // testing the running flag and sleeping slept forever, and join() hung.
+    // Heap-allocated and stopped from a detached thread for the same reason
+    // as http_server_stops_while_idle: a hang must fail, not block the run.
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    auto finished = std::make_shared<std::promise<void>>();
+    std::future<void> done = finished->get_future();
+    std::thread([model, finished] {
+        for (int i = 0; i < 50000; ++i) {
+            kokopop::SynthesisScheduler scheduler(*model);
+            // Sweep the moment of the call across the worker's start-up.
+            const auto until = std::chrono::steady_clock::now() +
+                               std::chrono::nanoseconds(10 * (i % 2000));
+            while (std::chrono::steady_clock::now() < until) {}
+            scheduler.stop();
+            scheduler.join();
+        }
+        finished->set_value();
+    }).detach();
+    CHECK(done.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
 }

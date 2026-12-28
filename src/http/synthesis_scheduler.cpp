@@ -67,7 +67,12 @@ std::shared_ptr<RequestContext> SynthesisScheduler::submit(
 }
 
 void SynthesisScheduler::stop() {
-    _running.store(false);
+    {
+        // Under the mutex, or the worker could miss the notification between
+        // testing the flag and going to sleep, and never be joined.
+        std::lock_guard<std::mutex> lock(_queue_mutex);
+        _running.store(false);
+    }
     _queue_cv.notify_all();
 }
 
