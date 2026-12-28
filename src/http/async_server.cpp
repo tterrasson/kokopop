@@ -512,6 +512,10 @@ void AsyncHttpServer::_handle_connection_read(int fd, Connection & conn) {
         return;
     }
 
+    // A streamed response always ends by closing, so nothing sent after the
+    // request will be parsed. Dropping it keeps a client from growing the buffer.
+    if (conn.state == Connection::STATE_STREAMING) return;
+
     conn.last_activity_ms = _now_ms();
     conn.parser.append(buf, static_cast<size_t>(n));
     _process_pending_requests(fd, conn);
