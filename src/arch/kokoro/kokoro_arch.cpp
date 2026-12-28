@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <thread>
 
 #include <ggml.h>
@@ -516,25 +515,24 @@ void KokoroArch::preload_tensor_cache() {
         }
     }
 
-    // Dequantize all LSTM w_hh tensors (Q5_K → F32) for the fused LSTM kernel
-    // and produce a rowwise transposition for SIMD-friendly dot-product access.
+    // Dequantize all LSTM w_hh tensors (Q5_K → F32) for the fused LSTM kernel.
+    // Each gate's weights are contiguous over the hidden dimension already,
+    // which is what its dot products need.
     //
     // Phase 1 (parallel): each worker thread reads its assigned tensor from the
-    //   immutable weight buffer (tensor_get is a memcpy of read-only data),
-    //   dequantizes to F32, and computes the rowwise transpose. Threads write
-    //   to disjoint slots in the `results` array — no synchronization needed.
+    //   immutable weight buffer (tensor_get is a memcpy of read-only data) and
+    //   dequantizes to F32. Threads write to disjoint slots of `tasks` — no
+    //   synchronization needed.
     //
     // Phase 2 (sequential): backend->preload_lstm_whh uploads to GPU on the
     //   Metal backend, which is not necessarily safe to call concurrently; map
     //   inserts (unordered_map) are also not concurrency-safe. Both run serially.
     lstm_w_hh_f32.clear();
-    lstm_w_hh_rowwise.clear();
 
     struct LstmWhhTask {
         std::string         name;
         ggml_tensor       * tensor = nullptr;
         std::vector<float>  f32;
-        std::vector<float>  rowwise;
         int                 H      = 0;
         int                 four_H = 0;
         bool                ok     = false;
@@ -545,21 +543,13 @@ void KokoroArch::preload_tensor_cache() {
     for (const auto & kv : base->tensors) {
         if (kv.first.find("weight_hh_l0") == std::string::npos) continue;
         if (kv.second == nullptr) continue;
-        tasks.push_back({kv.first, kv.second, {}, {}, 0, 0, false});
+        tasks.push_back({kv.first, kv.second, {}, 0, 0, false});
     }
 
     auto run_one = [&](LstmWhhTask & task) {
         if (!tensor_to_f32(*backend, task.tensor, task.f32)) return;
         task.H      = static_cast<int>(task.tensor->ne[0]);
         task.four_H = static_cast<int>(task.tensor->ne[1]);
-        // Original layout (col-major): f32[k + H*j], k∈[0,H), j∈[0,4*H)
-        // Transposed   (row-major):    rowwise[j*H + k], contiguous over k
-        task.rowwise.resize(static_cast<size_t>(task.H) * static_cast<size_t>(task.four_H));
-        for (int j = 0; j < task.four_H; ++j) {
-            const float * src = task.f32.data() + static_cast<size_t>(task.H) * j;
-            float       * dst = task.rowwise.data() + static_cast<size_t>(task.H) * j;
-            std::memcpy(dst, src, static_cast<size_t>(task.H) * sizeof(float));
-        }
         task.ok = true;
     };
 
@@ -586,7 +576,6 @@ void KokoroArch::preload_tensor_cache() {
         if (!t.ok) continue;
         backend->preload_lstm_whh(t.name, t.f32.data(), t.H, t.four_H);
         lstm_w_hh_f32.emplace(t.name, std::move(t.f32));
-        lstm_w_hh_rowwise.emplace(t.name, std::move(t.rowwise));
     }
 
     // CPU-side cache of LSTM b_hh tensors. The fused LSTM callback captures

@@ -1586,11 +1586,6 @@ ggml_tensor * lstm_direction(
         return nullptr;
     }
 
-    const auto rowwise_it = model.lstm_w_hh_rowwise.find(whh_key);
-    const float * rowwise = rowwise_it != model.lstm_w_hh_rowwise.end()
-        ? rowwise_it->second.data()
-        : nullptr;
-
     model.lstm_custom_params.push_back({
         {
             kLstmOpenclParamsMagic,
@@ -1600,7 +1595,6 @@ ggml_tensor * lstm_direction(
             n_steps,
             reverse ? 1 : 0,
         },
-        rowwise,
         model.backend->metal_lstm_kernel(),
         it->first.c_str(),
     });

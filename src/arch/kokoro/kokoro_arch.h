@@ -192,11 +192,6 @@ struct KokoroArch final : ModelArch {
     // after insertion).
     std::unordered_map<std::string, std::vector<float>> lstm_w_hh_f32;
 
-    // Transposed w_hh layout for SIMD-friendly access in the fused LSTM kernel.
-    // w_rowwise[j*H + k] provides contiguous access over hidden dimension k
-    // for each gate j, enabling NEON/AVX2 vectorisation of the dot product.
-    std::unordered_map<std::string, std::vector<float>> lstm_w_hh_rowwise;
-
     // CPU-side cache of LSTM b_hh tensors. The fused LSTM CPU callback reads
     // b_hh through a raw pointer captured at graph build time, so the data
     // must live in host memory regardless of where the GGUF weight tensor

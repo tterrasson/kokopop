@@ -34,7 +34,6 @@ inline constexpr uint64_t kLstmOpenclParamsMagic = UINT64_C(0x4b4f4b4f4c535431);
 // store them in KokoroArch::lstm_custom_params (pointer-stable deque).
 struct LstmCustomParams {
     LstmOpenclParams opencl;
-    const float * w_hh_rowwise; // [4*hidden, hidden] transposed for SIMD-friendly access
     void        * metal_kernel; // null (CPU) or MetalLstmKernelState* (Metal)
     const char  * whh_key;      // logical tensor name used to look up pre-loaded MTLBuffer
 };

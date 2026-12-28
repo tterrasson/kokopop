@@ -59,7 +59,6 @@ void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse) {
     std::vector<float> pre_gates(static_cast<size_t>(h4 * n_steps));
     std::vector<float> w_hh(static_cast<size_t>(h4 * hidden));
     std::vector<float> b_hh(static_cast<size_t>(h4));
-    std::vector<float> w_rowwise(static_cast<size_t>(h4 * hidden));
 
     for (size_t i = 0; i < pre_gates.size(); ++i) {
         pre_gates[i] = 0.17f * std::sin(static_cast<float>(i) * 0.37f)
@@ -70,12 +69,6 @@ void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse) {
     }
     for (size_t i = 0; i < b_hh.size(); ++i) {
         b_hh[i] = 0.03f * std::cos(static_cast<float>(i) * 0.23f);
-    }
-    for (int64_t j = 0; j < h4; ++j) {
-        for (int64_t k = 0; k < hidden; ++k) {
-            w_rowwise[static_cast<size_t>(j * hidden + k)] =
-                w_hh[static_cast<size_t>(k + hidden * j)];
-        }
     }
 
     ggml_init_params params{};
@@ -101,7 +94,6 @@ void run_lstm_fused_case(int64_t hidden, int64_t n_steps, bool reverse) {
             n_steps,
             reverse ? 1 : 0,
         },
-        w_rowwise.data(),
         nullptr,
         nullptr,
     };

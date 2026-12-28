@@ -194,7 +194,7 @@ static inline float dot_product(
 // Layout:
 //   pre_gates[g, t] = pre_gates[g + 4*H*t]
 //   output[h, t]    = output[h + H*t]
-//   w_rowwise[j,k]  = w_rowwise[j*H + k]
+//   w_hh[j,k]       = w_hh[j*H + k]
 // ---------------------------------------------------------------------------
 
 static void cpu_lstm_contiguous(
@@ -214,7 +214,7 @@ static void cpu_lstm_contiguous(
     c.assign(static_cast<size_t>(H), 0.0f);
     gates.resize(static_cast<size_t>(H4));
 
-    const float * w_base = p.w_hh_rowwise ? p.w_hh_rowwise : p.opencl.w_hh_f32;
+    const float * w_base = p.opencl.w_hh_f32;
 
     for (int64_t step = 0; step < N; ++step) {
         const int64_t t = p.opencl.reverse ? (N - 1 - step) : step;
@@ -268,7 +268,7 @@ static void cpu_lstm_strided(
     c.assign(static_cast<size_t>(H), 0.0f);
     gates.resize(static_cast<size_t>(H4));
 
-    const float * w_base = p.w_hh_rowwise ? p.w_hh_rowwise : p.opencl.w_hh_f32;
+    const float * w_base = p.opencl.w_hh_f32;
 
     for (int64_t step = 0; step < N; ++step) {
         const int64_t t = p.opencl.reverse ? (N - 1 - step) : step;
