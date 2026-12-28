@@ -14,6 +14,7 @@
 #include <chrono>
 #include <limits>
 #include <unordered_map>
+#include <vector>
 
 namespace kokopop {
 namespace {
@@ -35,63 +36,57 @@ struct ConvtArgs {
     uint crop_left;
 };
 
-template <typename W>
-kernel void kokopop_convt1d_crop_bias_generic(
+// One thread computes four output channels of one sample.
+// weight : packed, W4 per (oc / 4, ic, k) — see packed_weight_buffer().
+template <typename W4>
+kernel void kokopop_convt1d_crop_bias(
     constant ConvtArgs & args [[buffer(0)]],
     device const float * input [[buffer(1)]],
-    device const W * weight [[buffer(2)]],
+    device const W4 * weight [[buffer(2)]],
     device const float * bias [[buffer(3)]],
     device float * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
     const uint t = gid.x;
-    const uint oc = gid.y;
-    if (t >= args.OL || oc >= args.OC) return;
+    const uint oc0 = gid.y * 4u;
+    const uint n_oc = min(args.OC - oc0, 4u);
 
+    float4 acc = 0.0f;
+    for (uint o = 0; o < n_oc; ++o) acc[o] = bias[oc0 + o];
+
+    // Input sample ti reaches this output through tap k = full_t - ti * stride,
+    // so only ti in [ti_min, ti_max] contributes.
     const uint full_t = t + args.crop_left;
-    float acc = bias[oc];
+    const uint ti_max = min(full_t / args.stride, args.IL - 1u);
+    const uint ti_min = full_t < args.K ? 0u : (full_t - args.K) / args.stride + 1u;
 
-    // Original condition: (full_t - k) % stride == 0.
-    // Iterate only k values satisfying k == full_t mod stride.
-    const uint k0 = full_t % args.stride;
-
-    // k0 = full_t % stride, so k = k0 + n*stride always satisfies k <= full_t
-    // for n in [0, (full_t - k0)/stride]. Compute the exclusive upper bound directly
-    // instead of guarding inside the loop.
-    const uint k_max = min(args.K, full_t + 1);
-
+    device const W4 * w = weight + gid.y * args.IC * args.K;
     for (uint ic = 0; ic < args.IC; ++ic) {
-        for (uint k = k0; k < k_max; k += args.stride) {
-            const uint ti = (full_t - k) / args.stride;
-            if (ti >= args.IL) continue;
-
-            const uint w_idx = k + args.K * oc + args.K * args.OC * ic;
-            const uint x_idx = ti + args.IL * ic;
-            acc += float(weight[w_idx]) * input[x_idx];
+        for (uint ti = ti_min; ti <= ti_max; ++ti) {
+            acc += float4(w[full_t - ti * args.stride]) * input[ti];
         }
+        w += args.K;
+        input += args.IL;
     }
 
-#if KOKOPOP_PARANOID_NUMERIC_GUARDS
-    if (!isfinite(acc)) acc = 0.0f;
-#endif
-    output[t + args.OL * oc] = acc;
+    for (uint o = 0; o < n_oc; ++o) output[t + args.OL * (oc0 + o)] = acc[o];
 }
 
-template [[host_name("kokopop_convt1d_crop_bias_generic_f32")]]
-kernel void kokopop_convt1d_crop_bias_generic<float>(
+template [[host_name("kokopop_convt1d_crop_bias_f32")]]
+kernel void kokopop_convt1d_crop_bias<float4>(
     constant ConvtArgs & args [[buffer(0)]],
     device const float * input [[buffer(1)]],
-    device const float * weight [[buffer(2)]],
+    device const float4 * weight [[buffer(2)]],
     device const float * bias [[buffer(3)]],
     device float * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
 );
 
-template [[host_name("kokopop_convt1d_crop_bias_generic_f16")]]
-kernel void kokopop_convt1d_crop_bias_generic<half>(
+template [[host_name("kokopop_convt1d_crop_bias_f16")]]
+kernel void kokopop_convt1d_crop_bias<half4>(
     constant ConvtArgs & args [[buffer(0)]],
     device const float * input [[buffer(1)]],
-    device const half * weight [[buffer(2)]],
+    device const half4 * weight [[buffer(2)]],
     device const float * bias [[buffer(3)]],
     device float * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
@@ -204,47 +199,89 @@ struct Conv1dArgs {
     uint padding;
 };
 
-template <typename W>
-kernel void kokopop_conv1d_bias_generic(
+// One thread computes a tile of 8 samples x 4 output channels: every weight
+// load serves eight outputs and every input load four. packed_float4 because a
+// tile starts at any sample, and only the packed types allow that alignment.
+template <typename W4>
+kernel void kokopop_conv1d_bias(
     constant Conv1dArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],  // [IL, IC]
-    device const W     * weight [[buffer(2)]],  // [K, IC, OC]
+    device const W4    * weight [[buffer(2)]],  // packed, W4 per (oc / 4, ic, k)
     device const float * bias   [[buffer(3)]],  // [OC]
     device float       * output [[buffer(4)]],  // [OL, OC]
     uint2 gid [[thread_position_in_grid]]
 ) {
-    const uint t  = gid.x;
-    const uint oc = gid.y;
-    if (t >= args.OL || oc >= args.OC) return;
+    const uint t0 = gid.x * 8u;
+    const uint oc0 = gid.y * 4u;
+    const uint n_oc = min(args.OC - oc0, 4u);
+    const uint n_t = min(args.OL - t0, 8u);
 
-    float acc = bias[oc];
-    for (uint ic = 0; ic < args.IC; ++ic) {
-        for (uint k = 0; k < args.K; ++k) {
-            const int src = int(t) - int(args.padding) + int(k) * int(args.dilation);
-            if (src < 0 || src >= int(args.IL)) continue;
-            const uint w_idx = k + args.K * ic + args.K * args.IC * oc;
-            const uint x_idx = uint(src) + args.IL * ic;
-            acc += float(weight[w_idx]) * input[x_idx];
+    float4 lo[4], hi[4];
+    for (uint o = 0; o < 4u; ++o) {
+        lo[o] = hi[o] = o < n_oc ? bias[oc0 + o] : 0.0f;
+    }
+
+    device const W4 * w = weight + gid.y * args.IC * args.K;
+    const int base = int(t0) - int(args.padding);
+    const int span = int((args.K - 1u) * args.dilation) + 7;
+
+    if (base >= 0 && base + span < int(args.IL)) {
+        for (uint ic = 0; ic < args.IC; ++ic) {
+            device const float * x = input + args.IL * ic + base;
+            for (uint k = 0; k < args.K; ++k) {
+                const float4 wk = float4(w[k]);
+                const float4 x_lo = float4(*(device const packed_float4 *)(x));
+                const float4 x_hi = float4(*(device const packed_float4 *)(x + 4));
+                lo[0] += wk.x * x_lo;  hi[0] += wk.x * x_hi;
+                lo[1] += wk.y * x_lo;  hi[1] += wk.y * x_hi;
+                lo[2] += wk.z * x_lo;  hi[2] += wk.z * x_hi;
+                lo[3] += wk.w * x_lo;  hi[3] += wk.w * x_hi;
+                x += args.dilation;
+            }
+            w += args.K;
+        }
+    } else {
+        // Tile touching either end: samples outside the input count as zero.
+        for (uint ic = 0; ic < args.IC; ++ic) {
+            device const float * x = input + args.IL * ic;
+            for (uint k = 0; k < args.K; ++k) {
+                const float4 wk = float4(w[k]);
+                const int src = base + int(k * args.dilation);
+                float4 x_lo = 0.0f, x_hi = 0.0f;
+                for (int i = 0; i < 4; ++i) {
+                    if (src + i >= 0 && src + i < int(args.IL)) x_lo[i] = x[src + i];
+                    if (src + i + 4 >= 0 && src + i + 4 < int(args.IL)) x_hi[i] = x[src + i + 4];
+                }
+                lo[0] += wk.x * x_lo;  hi[0] += wk.x * x_hi;
+                lo[1] += wk.y * x_lo;  hi[1] += wk.y * x_hi;
+                lo[2] += wk.z * x_lo;  hi[2] += wk.z * x_hi;
+                lo[3] += wk.w * x_lo;  hi[3] += wk.w * x_hi;
+            }
+            w += args.K;
         }
     }
-    output[t + args.OL * oc] = acc;
+
+    for (uint o = 0; o < n_oc; ++o) {
+        device float * y = output + args.OL * (oc0 + o) + t0;
+        for (uint i = 0; i < n_t; ++i) y[i] = i < 4u ? lo[o][i] : hi[o][i - 4u];
+    }
 }
 
-template [[host_name("kokopop_conv1d_bias_generic_f32")]]
-kernel void kokopop_conv1d_bias_generic<float>(
+template [[host_name("kokopop_conv1d_bias_f32")]]
+kernel void kokopop_conv1d_bias<float4>(
     constant Conv1dArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],
-    device const float * weight [[buffer(2)]],
+    device const float4 * weight [[buffer(2)]],
     device const float * bias   [[buffer(3)]],
     device float       * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
 );
 
-template [[host_name("kokopop_conv1d_bias_generic_f16")]]
-kernel void kokopop_conv1d_bias_generic<half>(
+template [[host_name("kokopop_conv1d_bias_f16")]]
+kernel void kokopop_conv1d_bias<half4>(
     constant Conv1dArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],
-    device const half  * weight [[buffer(2)]],
+    device const half4 * weight [[buffer(2)]],
     device const float * bias   [[buffer(3)]],
     device float       * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
@@ -280,16 +317,12 @@ kernel void kokopop_leaky_relu_inplace_f32(
 }
 
 // -----------------------------------------------------------------------
-// Strided conv1d (extends kokopop_conv1d_bias_generic with stride support).
-//
-// input  : [IL, IC]
-// weight : ggml-flat layout, weight[k + K*ic + K*IC*oc]  (= [K*IC, OC] 2D)
-// bias   : [OC]
-// output : [OL, OC]
+// Strided conv1d, dilation 1. Consecutive outputs read inputs `stride` apart,
+// so the tile of kokopop_conv1d_bias does not apply: one thread computes four
+// output channels of one sample.
 //
 // output[t, oc] = bias[oc]
-//               + sum_ic sum_k input[t*stride - padding + k*dilation, ic]
-//                              * weight[k + K*ic + K*IC*oc]
+//               + sum_ic sum_k input[t*stride - padding + k, ic] * weight[k, ic, oc]
 // -----------------------------------------------------------------------
 struct Conv1dStridedArgs {
     uint IL;
@@ -298,52 +331,55 @@ struct Conv1dStridedArgs {
     uint OL;
     uint K;
     uint stride;
-    uint dilation;
     uint padding;
 };
 
-template <typename W>
-kernel void kokopop_conv1d_strided_bias_generic(
+template <typename W4>
+kernel void kokopop_conv1d_strided_bias(
     constant Conv1dStridedArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],
-    device const W     * weight [[buffer(2)]],
+    device const W4    * weight [[buffer(2)]],  // packed, W4 per (oc / 4, ic, k)
     device const float * bias   [[buffer(3)]],
     device float       * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
 ) {
-    const uint t  = gid.x;
-    const uint oc = gid.y;
-    if (t >= args.OL || oc >= args.OC) return;
+    const uint t = gid.x;
+    const uint oc0 = gid.y * 4u;
+    const uint n_oc = min(args.OC - oc0, 4u);
 
-    float acc = bias[oc];
-    const int base = int(t) * int(args.stride) - int(args.padding);
+    float4 acc = 0.0f;
+    for (uint o = 0; o < n_oc; ++o) acc[o] = bias[oc0 + o];
+
+    const int base = int(t * args.stride) - int(args.padding);
+    const int k_begin = max(0, -base);
+    const int k_end = min(int(args.K), int(args.IL) - base);
+
+    device const W4 * w = weight + gid.y * args.IC * args.K;
     for (uint ic = 0; ic < args.IC; ++ic) {
-        for (uint k = 0; k < args.K; ++k) {
-            const int src = base + int(k) * int(args.dilation);
-            if (src < 0 || src >= int(args.IL)) continue;
-            const uint w_idx = k + args.K * ic + args.K * args.IC * oc;
-            const uint x_idx = uint(src) + args.IL * ic;
-            acc += float(weight[w_idx]) * input[x_idx];
+        for (int k = k_begin; k < k_end; ++k) {
+            acc += float4(w[k]) * input[int(args.IL * ic) + base + k];
         }
+        w += args.K;
     }
-    output[t + args.OL * oc] = acc;
+
+    for (uint o = 0; o < n_oc; ++o) output[t + args.OL * (oc0 + o)] = acc[o];
 }
 
-template [[host_name("kokopop_conv1d_strided_bias_generic_f32")]]
-kernel void kokopop_conv1d_strided_bias_generic<float>(
+template [[host_name("kokopop_conv1d_strided_bias_f32")]]
+kernel void kokopop_conv1d_strided_bias<float4>(
     constant Conv1dStridedArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],
-    device const float * weight [[buffer(2)]],
+    device const float4 * weight [[buffer(2)]],
     device const float * bias   [[buffer(3)]],
     device float       * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
 );
 
-template [[host_name("kokopop_conv1d_strided_bias_generic_f16")]]
-kernel void kokopop_conv1d_strided_bias_generic<half>(
+template [[host_name("kokopop_conv1d_strided_bias_f16")]]
+kernel void kokopop_conv1d_strided_bias<half4>(
     constant Conv1dStridedArgs & args [[buffer(0)]],
     device const float * input  [[buffer(1)]],
-    device const half  * weight [[buffer(2)]],
+    device const half4 * weight [[buffer(2)]],
     device const float * bias   [[buffer(3)]],
     device float       * output [[buffer(4)]],
     uint2 gid [[thread_position_in_grid]]
@@ -543,7 +579,6 @@ struct CppConv1dStridedArgs {
     uint32_t OL;
     uint32_t K;
     uint32_t stride;
-    uint32_t dilation;
     uint32_t padding;
 };
 
@@ -621,8 +656,8 @@ struct MetalVocoderState {
     id<MTLCommandQueue> queue = nil;
     id<MTLLibrary> library = nil;
 
-    id<MTLComputePipelineState> convt_generic_f32 = nil;
-    id<MTLComputePipelineState> convt_generic_f16 = nil;
+    id<MTLComputePipelineState> convt_f32 = nil;
+    id<MTLComputePipelineState> convt_f16 = nil;
 
     id<MTLBuffer> input_buf = nil;
     id<MTLBuffer> output_buf = nil;
@@ -638,8 +673,8 @@ struct MetalVocoderState {
     id<MTLBuffer> style_proj_buf = nil;
 
     id<MTLComputePipelineState> adain_snake        = nil;
-    id<MTLComputePipelineState> conv1d_generic_f32 = nil;
-    id<MTLComputePipelineState> conv1d_generic_f16 = nil;
+    id<MTLComputePipelineState> conv1d_f32 = nil;
+    id<MTLComputePipelineState> conv1d_f16 = nil;
     id<MTLComputePipelineState> add_inplace        = nil;
     id<MTLComputePipelineState> leaky_relu_inplace = nil;
     id<MTLComputePipelineState> conv1d_strided_f32 = nil;
@@ -702,15 +737,10 @@ static id<MTLBuffer> ensure_scratch_buffer(id<MTLDevice> device, id<MTLBuffer> &
     return buffer;
 }
 
-static id<MTLBuffer> cached_constant_buffer(MetalVocoderState * state, const ggml_tensor * tensor) {
-    const size_t bytes = ggml_nbytes(tensor);
-    CachedBuffer & cached = state->constants[tensor];
-
-    if (cached.buffer != nil && cached.bytes == bytes) return cached.buffer;
-
-    // Upload via a staging buffer into GPU-private memory. The blit is synchronous
-    // but only happens once per weight tensor for the lifetime of the state.
-    id<MTLBuffer> staging = [state->device newBufferWithBytes:tensor->data
+// Upload via a staging buffer into GPU-private memory. The blit is synchronous
+// but only happens once per weight tensor for the lifetime of the state.
+static id<MTLBuffer> upload_private(MetalVocoderState * state, const void * data, size_t bytes) {
+    id<MTLBuffer> staging = [state->device newBufferWithBytes:data
                                                        length:bytes
                                                       options:MTLResourceStorageModeShared];
     if (staging == nil) return nil;
@@ -727,9 +757,58 @@ static id<MTLBuffer> cached_constant_buffer(MetalVocoderState * state, const ggm
     [blit endEncoding];
     [cmd commit];
     [cmd waitUntilCompleted];
+    return [cmd status] == MTLCommandBufferStatusCompleted ? gpu_buf : nil;
+}
 
-    cached.buffer = gpu_buf;
+static id<MTLBuffer> cached_constant_buffer(MetalVocoderState * state, const ggml_tensor * tensor) {
+    const size_t bytes = ggml_nbytes(tensor);
+    CachedBuffer & cached = state->constants[tensor];
+
+    if (cached.buffer != nil && cached.bytes == bytes) return cached.buffer;
+
+    cached.buffer = upload_private(state, tensor->data, bytes);
     cached.bytes = bytes;
+    return cached.buffer;
+}
+
+// Element strides of a convolution weight: where (k, ic, oc) sits in the tensor.
+struct WeightLayout {
+    int64_t K, IC, OC;
+    int64_t ic_stride, oc_stride;  // k is always contiguous
+};
+
+template <typename W>
+static std::vector<W> pack_weight(const W * src, const WeightLayout & l) {
+    // Channels past OC in the last group of four stay zero.
+    std::vector<W> packed(static_cast<size_t>((l.OC + 3) / 4 * 4 * l.IC * l.K), W(0));
+    for (int64_t oc = 0; oc < l.OC; ++oc) {
+        W * dst = packed.data() + (oc / 4) * 4 * l.IC * l.K + oc % 4;
+        for (int64_t ic = 0; ic < l.IC; ++ic) {
+            const W * row = src + ic * l.ic_stride + oc * l.oc_stride;
+            for (int64_t k = 0; k < l.K; ++k) dst[4 * (ic * l.K + k)] = row[k];
+        }
+    }
+    return packed;
+}
+
+// A convolution weight, reordered so that the four output channels one thread
+// computes are adjacent: [4 oc, K, IC, OC / 4], fastest first. Replaces the
+// plain upload, which no kernel reads. Keyed like the other constants: a tensor
+// is only ever used by one kind of convolution.
+static id<MTLBuffer> packed_weight_buffer(MetalVocoderState * state, const ggml_tensor * weight,
+                                          const WeightLayout & layout) {
+    CachedBuffer & cached = state->constants[weight];
+    if (cached.buffer != nil) return cached.buffer;
+
+    if (weight->type == GGML_TYPE_F16) {
+        const auto packed = pack_weight(static_cast<const ggml_fp16_t *>(weight->data), layout);
+        cached.bytes = packed.size() * sizeof(packed[0]);
+        cached.buffer = upload_private(state, packed.data(), cached.bytes);
+    } else {
+        const auto packed = pack_weight(static_cast<const float *>(weight->data), layout);
+        cached.bytes = packed.size() * sizeof(packed[0]);
+        cached.buffer = upload_private(state, packed.data(), cached.bytes);
+    }
     return cached.buffer;
 }
 
@@ -752,11 +831,11 @@ static id<MTLComputePipelineState> make_pipeline(id<MTLDevice> device, id<MTLLib
 }
 
 static id<MTLComputePipelineState> select_convt_pipeline(MetalVocoderState * state, int weight_type) {
-    return weight_type == GGML_TYPE_F16 ? state->convt_generic_f16 : state->convt_generic_f32;
+    return weight_type == GGML_TYPE_F16 ? state->convt_f16 : state->convt_f32;
 }
 
 static id<MTLComputePipelineState> select_conv1d_pipeline(MetalVocoderState * state, int weight_type) {
-    return weight_type == GGML_TYPE_F16 ? state->conv1d_generic_f16 : state->conv1d_generic_f32;
+    return weight_type == GGML_TYPE_F16 ? state->conv1d_f16 : state->conv1d_f32;
 }
 
 // Ensure a private (GPU-only) scratch buffer of at least `bytes`.
@@ -766,6 +845,15 @@ static id<MTLBuffer> ensure_private_buffer(id<MTLDevice> device, id<MTLBuffer> &
     return buf;
 }
 
+
+// One thread per (time tile, group of four output channels).
+static void dispatch_tiles(id<MTLComputeCommandEncoder> enc, id<MTLComputePipelineState> pipeline,
+                           int64_t n_time, int64_t n_groups) {
+    const NSUInteger tg_y = std::min<NSUInteger>(static_cast<NSUInteger>(n_groups), 8);
+    const NSUInteger tg_x = std::min<NSUInteger>(pipeline.maxTotalThreadsPerThreadgroup / tg_y, 32);
+    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(n_time), static_cast<NSUInteger>(n_groups), 1)
+   threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
+}
 
 static bool load_pipeline_pair(
     MetalVocoderState * state,
@@ -821,7 +909,8 @@ bool metal_vocoder_conv_transpose1d_crop_bias_encode(
     }
 
     id<MTLComputePipelineState> pipeline = select_convt_pipeline(state, weight->type);
-    id<MTLBuffer> weight_buf = cached_constant_buffer(state, weight);
+    // ggml_conv_transpose_1d layout: [K, OC, IC].
+    id<MTLBuffer> weight_buf = packed_weight_buffer(state, weight, {K, IC, OC, K * OC, K});
     id<MTLBuffer> bias_buf = cached_constant_buffer(state, bias);
     if (pipeline == nil || weight_buf == nil || bias_buf == nil) return false;
 
@@ -845,11 +934,7 @@ bool metal_vocoder_conv_transpose1d_crop_bias_encode(
     [enc setBuffer:bias_buf   offset:0             atIndex:3];
     [enc setBuffer:output_buf offset:output_offset atIndex:4];
 
-    const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
-    const NSUInteger tg_y   = std::min<NSUInteger>(static_cast<NSUInteger>(OC), 8);
-    const NSUInteger tg_x   = std::min<NSUInteger>(max_tg / tg_y, 32);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(OL), static_cast<NSUInteger>(OC), 1)
-   threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
+    dispatch_tiles(enc, pipeline, OL, (OC + 3) / 4);
     [enc endEncoding];
     return true;
 }
@@ -923,7 +1008,10 @@ static bool encode_conv1d(
     int                   dilation,
     int                   padding
 ) {
-    id<MTLBuffer> w_buf = cached_constant_buffer(state, weight);
+    if (!tensor_is_contiguous_weight(weight) || ggml_nelements(weight) != kernel_size * IC * OC) return false;
+    // [K, IC, OC], or the same data as [K * IC, OC].
+    id<MTLBuffer> w_buf = packed_weight_buffer(state, weight,
+        {kernel_size, IC, OC, kernel_size, kernel_size * IC});
     id<MTLBuffer> b_buf = cached_constant_buffer(state, bias);
     if (w_buf == nil || b_buf == nil) return false;
 
@@ -948,11 +1036,7 @@ static bool encode_conv1d(
     [enc setBuffer:b_buf   offset:0           atIndex:3];
     [enc setBuffer:out_buf offset:out_off     atIndex:4];
 
-    const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
-    const NSUInteger tg_y   = std::min<NSUInteger>(static_cast<NSUInteger>(OC), 8);
-    const NSUInteger tg_x   = std::min<NSUInteger>(max_tg / tg_y, 32);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(OL), static_cast<NSUInteger>(OC), 1)
-   threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
+    dispatch_tiles(enc, pipeline, (OL + 7) / 8, (OC + 3) / 4);
     [enc endEncoding];
     return true;
 }
@@ -1015,9 +1099,12 @@ static bool encode_conv1d_strided(
     id<MTLBuffer>         out_buf,
     NSUInteger            out_off,
     int64_t IL, int64_t IC, int64_t OL, int64_t OC,
-    int kernel_size, int stride, int dilation, int padding
+    int kernel_size, int stride, int padding
 ) {
-    id<MTLBuffer> w_buf = cached_constant_buffer(state, weight);
+    if (!tensor_is_contiguous_weight(weight) || ggml_nelements(weight) != kernel_size * IC * OC) return false;
+    // [K, IC, OC], or the same data as [K * IC, OC].
+    id<MTLBuffer> w_buf = packed_weight_buffer(state, weight,
+        {kernel_size, IC, OC, kernel_size, kernel_size * IC});
     id<MTLBuffer> b_buf = cached_constant_buffer(state, bias);
     if (w_buf == nil || b_buf == nil) return false;
 
@@ -1030,7 +1117,6 @@ static bool encode_conv1d_strided(
         static_cast<uint32_t>(OC), static_cast<uint32_t>(OL),
         static_cast<uint32_t>(kernel_size),
         static_cast<uint32_t>(stride),
-        static_cast<uint32_t>(dilation),
         static_cast<uint32_t>(padding),
     };
 
@@ -1044,12 +1130,7 @@ static bool encode_conv1d_strided(
     [enc setBuffer:b_buf   offset:0       atIndex:3];
     [enc setBuffer:out_buf offset:out_off atIndex:4];
 
-    const NSUInteger max_tg = pipeline.maxTotalThreadsPerThreadgroup;
-    const NSUInteger tg_y   = std::min<NSUInteger>(static_cast<NSUInteger>(OC), 8);
-    const NSUInteger tg_x   = std::min<NSUInteger>(max_tg / tg_y, 32);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(OL),
-                                      static_cast<NSUInteger>(OC), 1)
-   threadsPerThreadgroup:MTLSizeMake(tg_x, tg_y, 1)];
+    dispatch_tiles(enc, pipeline, OL, (OC + 3) / 4);
     [enc endEncoding];
     return true;
 }
@@ -1210,11 +1291,11 @@ MetalVocoderState * metal_vocoder_create() {
         }
 
         bool ok = true;
-        ok &= load_pipeline_pair(state, state->convt_generic_f32, "kokopop_convt1d_crop_bias_generic_f32");
-        ok &= load_pipeline_pair(state, state->convt_generic_f16, "kokopop_convt1d_crop_bias_generic_f16");
+        ok &= load_pipeline_pair(state, state->convt_f32, "kokopop_convt1d_crop_bias_f32");
+        ok &= load_pipeline_pair(state, state->convt_f16, "kokopop_convt1d_crop_bias_f16");
         ok &= load_pipeline_pair(state, state->adain_snake,        "kokopop_adain_snake");
-        ok &= load_pipeline_pair(state, state->conv1d_generic_f32, "kokopop_conv1d_bias_generic_f32");
-        ok &= load_pipeline_pair(state, state->conv1d_generic_f16, "kokopop_conv1d_bias_generic_f16");
+        ok &= load_pipeline_pair(state, state->conv1d_f32, "kokopop_conv1d_bias_f32");
+        ok &= load_pipeline_pair(state, state->conv1d_f16, "kokopop_conv1d_bias_f16");
         ok &= load_pipeline_pair(state, state->add_inplace,        "kokopop_add_inplace_f32");
         // Pipelines used exclusively by metal_vocoder_run_stage. We load all
         // of them unconditionally (no short-circuit) so any failure is logged
@@ -1223,8 +1304,8 @@ MetalVocoderState * metal_vocoder_create() {
         // returns false, and audio_utils.cpp falls back to the per-op graph.
         bool fused_ok = true;
         fused_ok = load_pipeline_pair(state, state->leaky_relu_inplace,  "kokopop_leaky_relu_inplace_f32") && fused_ok;
-        fused_ok = load_pipeline_pair(state, state->conv1d_strided_f32,  "kokopop_conv1d_strided_bias_generic_f32") && fused_ok;
-        fused_ok = load_pipeline_pair(state, state->conv1d_strided_f16,  "kokopop_conv1d_strided_bias_generic_f16") && fused_ok;
+        fused_ok = load_pipeline_pair(state, state->conv1d_strided_f32,  "kokopop_conv1d_strided_bias_f32") && fused_ok;
+        fused_ok = load_pipeline_pair(state, state->conv1d_strided_f16,  "kokopop_conv1d_strided_bias_f16") && fused_ok;
         fused_ok = load_pipeline_pair(state, state->pad_reflect_left1,   "kokopop_pad_reflect_left1_f32") && fused_ok;
         fused_ok = load_pipeline_pair(state, state->weighted_sum3_scale, "kokopop_weighted_sum3_scale_f32") && fused_ok;
         fused_ok = load_pipeline_pair(state, state->copy_f32,            "kokopop_copy_f32") && fused_ok;
@@ -1321,7 +1402,7 @@ bool metal_vocoder_run_generator_resblocks(
         if (state == nullptr || x_data == nullptr || out_data == nullptr ||
             style_projs == nullptr || T <= 0 || IC <= 0) return false;
 
-        if (state->adain_snake == nil || state->conv1d_generic_f32 == nil ||
+        if (state->adain_snake == nil || state->conv1d_f32 == nil ||
             state->add_inplace == nil) return false;
 
         const size_t tensor_bytes      = static_cast<size_t>(T * IC) * sizeof(float);
@@ -1429,11 +1510,11 @@ bool metal_vocoder_run_stage(
             T_post_pad <= 0 || IC_noise <= 0 || IC_main <= 0) {
             return false;
         }
-        if (state->adain_snake == nil || state->conv1d_generic_f32 == nil ||
+        if (state->adain_snake == nil || state->conv1d_f32 == nil ||
             state->add_inplace == nil  || state->leaky_relu_inplace == nil ||
             state->conv1d_strided_f32 == nil || state->pad_reflect_left1 == nil ||
             state->weighted_sum3_scale == nil || state->copy_f32 == nil ||
-            state->convt_generic_f32 == nil) {
+            state->convt_f32 == nil) {
             return false;
         }
 
@@ -1536,12 +1617,17 @@ bool metal_vocoder_run_stage(
                                                 static_cast<size_t>(T_x_in * IC_x_in));
 
         // 2) x_source = conv1d_strided(har, noise_conv_w, noise_conv_b)
-        if (ok) ok = encode_conv1d_strided(state, cmd,
-                                            har_buf, 0,
-                                            noise_conv_w, noise_conv_b,
-                                            src_buf, 0,
-                                            har_len, har_C, T_noise, IC_noise,
-                                            noise_kernel, noise_stride, /*dilation=*/1, noise_padding);
+        if (ok && noise_stride == 1) {
+            ok = encode_conv1d(state, cmd, har_buf, 0,
+                               noise_conv_w, noise_conv_b, src_buf, 0,
+                               har_len, har_C, T_noise, IC_noise,
+                               noise_kernel, /*dilation=*/1, noise_padding);
+        } else if (ok) {
+            ok = encode_conv1d_strided(state, cmd, har_buf, 0,
+                                       noise_conv_w, noise_conv_b, src_buf, 0,
+                                       har_len, har_C, T_noise, IC_noise,
+                                       noise_kernel, noise_stride, noise_padding);
+        }
 
         // 3) x_source = resblock_noise(x_source) — in-place via residual adds
         const NSUInteger noise_proj_off = 0;
@@ -1643,7 +1729,7 @@ bool metal_vocoder_post_istft_available(const MetalVocoderState * state) {
            state->istft_tw_c_buf != nil &&
            state->istft_tw_s_buf != nil &&
            state->leaky_relu_inplace != nil &&
-           state->conv1d_generic_f32 != nil;
+           state->conv1d_f32 != nil;
 }
 
 bool metal_vocoder_run_post_istft(
@@ -1661,14 +1747,14 @@ bool metal_vocoder_run_post_istft(
             return false;
         }
         if (state->istft_idft == nil || state->istft_ola == nil || state->istft_norm == nil ||
-            state->leaky_relu_inplace == nil || state->conv1d_generic_f32 == nil ||
+            state->leaky_relu_inplace == nil || state->conv1d_f32 == nil ||
             state->istft_window_buf == nil || state->istft_tw_c_buf == nil ||
             state->istft_tw_s_buf == nil) {
             return false;
         }
 
         // post_conv weight is laid out [K*IC, OC] in ggml (matches
-        // kokopop_conv1d_bias_generic).
+        // kokopop_conv1d_bias).
         const int64_t K  = 7;
         const int64_t OC = 22;
         if (post_w->ne[0] != K * IC_in || post_w->ne[1] != OC ||
