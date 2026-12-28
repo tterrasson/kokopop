@@ -135,6 +135,22 @@ TEST_CASE("async_http_parser rejects invalid content length as bad request") {
     CHECK(result.status_code == 400);
 }
 
+TEST_CASE("async_http_parser rejects ambiguous framing headers") {
+    // Taking the last Content-Length while a proxy in front takes the first
+    // one lets the body be read as a second request.
+    for (const char * headers : {
+             "Content-Length: 5\r\nContent-Length: 0\r\n",
+             "Content-Length: +5\r\n",
+             "Transfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n"}) {
+        auto parser = make_parser();
+        auto result = feed(parser, std::string("POST /tts HTTP/1.1\r\n") + headers +
+                           "\r\nhello");
+        CAPTURE(headers);
+        REQUIRE(result.status == kokopop::AsyncHttpParseResult::Status::Error);
+        CHECK(result.status_code == 400);
+    }
+}
+
 TEST_CASE("async_http_parser reads many tiny chunks in constant stack") {
     // One 64 KiB append of one-byte chunks used to recurse three frames per
     // chunk. Run it on the 512 KiB stack macOS gives a std::thread.

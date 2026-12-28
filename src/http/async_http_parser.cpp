@@ -113,7 +113,14 @@ AsyncHttpParseResult AsyncHttpRequestParser::_parse_headers(size_t header_end) {
                 return _error(400, "Bad Request", "Malformed header name");
             }
         }
-        _request.headers[key] = _trim_ascii(line.substr(colon + 1));
+        const bool added =
+            _request.headers.emplace(key, _trim_ascii(line.substr(colon + 1))).second;
+        if (!added) {
+            if (key == "content-length" || key == "transfer-encoding") {
+                return _error(400, "Bad Request", "Duplicate framing header");
+            }
+            _request.headers[key] = _trim_ascii(line.substr(colon + 1));
+        }
     }
 
     const auto conn_it = _request.headers.find("connection");
@@ -148,15 +155,11 @@ AsyncHttpParseResult AsyncHttpRequestParser::_parse_headers(size_t header_end) {
     }
 
     if (cl_it != _request.headers.end()) {
-        char * end = nullptr;
         const std::string value = _trim_ascii(cl_it->second);
-        if (value.empty() || value[0] == '-') {
+        if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos) {
             return _error(400, "Bad Request", "Invalid Content-Length");
         }
-        unsigned long long parsed = std::strtoull(value.c_str(), &end, 10);
-        if (!end || end == value.c_str() || *end != '\0') {
-            return _error(400, "Bad Request", "Invalid Content-Length");
-        }
+        unsigned long long parsed = std::strtoull(value.c_str(), nullptr, 10);
         if (parsed > static_cast<unsigned long long>(_max_body_size)) {
             return _error(413, "Payload Too Large", "Body too large");
         }
