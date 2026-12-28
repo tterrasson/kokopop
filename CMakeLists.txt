@@ -249,6 +249,13 @@ if(KOKOPOP_ENABLE_METAL)
   list(APPEND _kokopop_backend_sources src/backend/metal_lstm.mm)
   list(APPEND _kokopop_backend_sources src/backend/metal_stft.mm)
   list(APPEND _kokopop_backend_sources src/backend/metal_vocoder.mm)
+  # These files own Metal objects through plain C++ members and never call
+  # release: without ARC every buffer and pipeline outlives its state.
+  set_source_files_properties(
+    src/backend/metal_lstm.mm
+    src/backend/metal_stft.mm
+    src/backend/metal_vocoder.mm
+    PROPERTIES COMPILE_OPTIONS -fobjc-arc)
 endif()
 if(KOKOPOP_ENABLE_CUDA)
   list(APPEND _kokopop_backend_sources src/backend/cuda.cpp)
@@ -576,6 +583,10 @@ if(KOKOPOP_BUILD_TESTS)
   target_compile_definitions(kokopop_tests PRIVATE
     KOKOPOP_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
   target_link_libraries(kokopop_tests PRIVATE kokopop doctest::doctest ggml yyjson kokopop_warnings)
+  if(KOKOPOP_ENABLE_METAL)
+    # The Metal kernel tests read the device's allocated size.
+    target_link_libraries(kokopop_tests PRIVATE "-framework Metal" objc)
+  endif()
   include(${doctest_SOURCE_DIR}/scripts/cmake/doctest.cmake)
   doctest_discover_tests(kokopop_tests)
 

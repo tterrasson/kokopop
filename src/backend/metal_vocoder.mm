@@ -731,7 +731,7 @@ struct MetalVocoderState {
 // -----------------------------------------------------------------------------
 // Helpers
 // -----------------------------------------------------------------------------
-static id<MTLBuffer> ensure_scratch_buffer(id<MTLDevice> device, id<MTLBuffer> & buffer, size_t bytes) {
+static id<MTLBuffer> ensure_scratch_buffer(id<MTLDevice> device, __strong id<MTLBuffer> & buffer, size_t bytes) {
     if (buffer != nil && [buffer length] >= bytes) return buffer;
     buffer = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
     return buffer;
@@ -839,7 +839,7 @@ static id<MTLComputePipelineState> select_conv1d_pipeline(MetalVocoderState * st
 }
 
 // Ensure a private (GPU-only) scratch buffer of at least `bytes`.
-static id<MTLBuffer> ensure_private_buffer(id<MTLDevice> device, id<MTLBuffer> & buf, size_t bytes) {
+static id<MTLBuffer> ensure_private_buffer(id<MTLDevice> device, __strong id<MTLBuffer> & buf, size_t bytes) {
     if (buf != nil && [buf length] >= bytes) return buf;
     buf = [device newBufferWithLength:bytes options:MTLResourceStorageModePrivate];
     return buf;
@@ -857,7 +857,7 @@ static void dispatch_tiles(id<MTLComputeCommandEncoder> enc, id<MTLComputePipeli
 
 static bool load_pipeline_pair(
     MetalVocoderState * state,
-    id<MTLComputePipelineState> & dst,
+    __strong id<MTLComputePipelineState> & dst,
     const char * name
 ) {
     dst = make_pipeline(state->device, state->library, name);
