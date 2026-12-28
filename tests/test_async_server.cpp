@@ -154,3 +154,32 @@ TEST_CASE("async_server_sends_a_large_body_intact") {
     server.stop();
     server.join();
 }
+
+TEST_CASE("async_server_does_not_unload_the_model_under_a_handler") {
+    // /health and /voices read the model the idle thread frees.
+    std::atomic<bool> unloading{false};
+    std::atomic<bool> unloaded{false};
+    std::atomic<bool> overlapped{false};
+    kokopop::AsyncHttpServer server;
+    server.set_idle_unload(1, [] { return true; }, [&] {
+        unloading = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        unloading = false;
+        unloaded = true;
+    });
+    server.route("/health", [&](kokopop::HttpRequest &, kokopop::HttpResponse & res) {
+        if (unloading) overlapped = true;
+        res.set_json_string("{}");
+        return true;
+    });
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+    for (int i = 0; i < 500 && !unloaded; ++i) {
+        http_roundtrip(port, "GET /health HTTP/1.1\r\nConnection: close\r\n\r\n");
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(unloaded);
+    CHECK_FALSE(overlapped);
+    server.stop();
+    server.join();
+}

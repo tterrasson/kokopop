@@ -253,7 +253,7 @@ void AsyncHttpServer::_idle_loop() {
     while (_running.load()) {
         {
             std::unique_lock<std::mutex> lk(_idle_cv_mutex);
-            _idle_cv.wait_for(lk, std::chrono::seconds(30),
+            _idle_cv.wait_for(lk, std::chrono::seconds(std::min(30, _idle_unload_seconds)),
                               [this] { return !_running.load(); });
         }
         if (!_running.load()) break;
@@ -816,6 +816,8 @@ void AsyncHttpServer::_dispatch_request(Connection & conn) {
     }
 
     // ---- Other routes ----
+    // Handlers may read the model, which the idle thread frees under this lock.
+    std::unique_lock<std::mutex> lock(_lifecycle_mutex);
     auto it = _routes.find(req.path);
     if (it == _routes.end()) {
         if (_default_handler) {
