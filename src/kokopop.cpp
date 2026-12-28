@@ -151,7 +151,13 @@ kokopop::SynthesisSessionOptions make_session_options(
     out.speed = options && options->speed != 0.0f ? options->speed : 1.0f;
     bool mode_ok = true;
     out.mode = options ? c_synthesis_mode(options->mode, mode_ok) : default_mode;
+    // Applied on the preset itself: merging a partly filled ChunkConfig cannot
+    // tell "asked for 180 ms" from "left at the struct's default of 180 ms".
+    out.chunk_config = out.mode == kokopop::StreamMode::LongForm
+        ? kokopop::make_long_form_config()
+        : kokopop::make_adaptative_config();
     out.has_chunk_config = fill_chunk_config_override(options, out.chunk_config);
+    out.use_exact_chunk_config = out.has_chunk_config;
     out.diffusion = make_diffusion_options(options);
     out.has_noise_seed = options && options->has_sano_noise_seed != 0;
     out.noise_seed = options ? options->sano_noise_seed : 0;

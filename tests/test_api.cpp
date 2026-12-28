@@ -460,3 +460,48 @@ TEST_CASE("api_synthesize_text_null_voice") {
     }
     kokopop_model_free(model);
 }
+
+TEST_CASE("api_synthesis_options_equal_to_struct_defaults_are_applied") {
+    // 180 ms and 180 tokens happen to be ChunkConfig's own defaults; they used
+    // to be read as "not set" and replaced by the mode preset.
+    kokopop_model * model = nullptr;
+    REQUIRE_EQ(kokopop_model_load(shared_mock_gguf().c_str(), nullptr, &model), KOKOPOP_OK);
+
+    std::string text;
+    for (int i = 0; i < 60; ++i) text += "abc abc abc. ";
+
+    const auto total_samples = [&](int32_t sentence_pause_ms, int32_t target_max_tokens,
+                                   size_t & n_chunks) {
+        kokopop_synthesis_options opts{};
+        opts.voice = "af_heart";
+        opts.speed = 1.0f;
+        opts.mode = KOKOPOP_SYNTH_LONG_FORM;
+        opts.sentence_pause_ms = sentence_pause_ms;
+        opts.target_max_tokens = target_max_tokens;
+        kokopop_synthesis * synth = nullptr;
+        REQUIRE_EQ(kokopop_synthesis_create(model, &opts, &synth), KOKOPOP_OK);
+        REQUIRE_EQ(kokopop_synthesis_push_text(synth, text.c_str()), KOKOPOP_OK);
+        REQUIRE_EQ(kokopop_synthesis_finish_input(synth), KOKOPOP_OK);
+        kokopop_audio_chunk * chunks = nullptr;
+        REQUIRE_EQ(kokopop_synthesis_next(synth, 1000, &chunks, &n_chunks), KOKOPOP_OK);
+        size_t total = 0;
+        for (size_t i = 0; i < n_chunks; ++i) total += chunks[i].n_samples;
+        kokopop_audio_chunks_free(chunks, n_chunks);
+        kokopop_synthesis_free(synth);
+        return total;
+    };
+
+    size_t n180 = 0, n181 = 0;
+    const size_t at_180 = total_samples(180, 0, n180);
+    const size_t at_181 = total_samples(181, 0, n181);
+    REQUIRE_EQ(n180, n181);
+    REQUIRE_GT(n180, 1u);
+    CHECK_EQ(at_181 - at_180, (n180 - 1) * 24);  // 1 ms at 24 kHz per join
+
+    size_t preset = 0;
+    total_samples(0, 0, preset);
+    total_samples(0, 180, n180);
+    CHECK_GT(n180, preset);  // long form aims for 260
+
+    kokopop_model_free(model);
+}
