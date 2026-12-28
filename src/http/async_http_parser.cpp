@@ -38,7 +38,13 @@ void AsyncHttpRequestParser::reset_current() {
 }
 
 AsyncHttpParseResult AsyncHttpRequestParser::next() {
+    // Each step either finishes (complete, error, out of data) or moves on to
+    // another state; the states must not call each other, or a body of tiny
+    // chunks would recurse once per chunk.
     while (true) {
+        const State entered = _state;
+        const size_t available = _buffer.size();
+        AsyncHttpParseResult result;
         if (_state == State::ReadingHeaders) {
             const size_t header_end = _buffer.find("\r\n\r\n");
             if (header_end == std::string::npos) {
@@ -48,19 +54,18 @@ AsyncHttpParseResult AsyncHttpRequestParser::next() {
                 }
                 return {};
             }
-            auto result = _parse_headers(header_end);
-            if (result.status != AsyncHttpParseResult::Status::NeedMore) {
-                return result;
-            }
+            result = _parse_headers(header_end);
         } else if (_state == State::ReadingFixedBody) {
-            return _parse_fixed_body();
+            result = _parse_fixed_body();
         } else if (_state == State::ReadingChunkSize) {
-            return _parse_chunk_size();
+            result = _parse_chunk_size();
         } else if (_state == State::ReadingChunkData) {
-            return _parse_chunk_data();
+            result = _parse_chunk_data();
         } else if (_state == State::ReadingChunkTrailer) {
-            return _parse_chunk_trailer();
+            result = _parse_chunk_trailer();
         }
+        if (result.status != AsyncHttpParseResult::Status::NeedMore) return result;
+        if (_state == entered && _buffer.size() == available) return result;
     }
 }
 
@@ -161,7 +166,7 @@ AsyncHttpParseResult AsyncHttpRequestParser::_parse_headers(size_t header_end) {
             return _complete();
         }
         _state = State::ReadingFixedBody;
-        return _parse_fixed_body();
+        return {};
     }
 
     return _complete();
@@ -210,14 +215,14 @@ AsyncHttpParseResult AsyncHttpRequestParser::_parse_chunk_size() {
     _chunk_size = value;
     if (_chunk_size == 0) {
         _state = State::ReadingChunkTrailer;
-        return _parse_chunk_trailer();
+        return {};
     }
     if (_request.body.size() >= _max_body_size ||
         _chunk_size > _max_body_size - _request.body.size()) {
         return _error(413, "Payload Too Large", "Body too large");
     }
     _state = State::ReadingChunkData;
-    return _parse_chunk_data();
+    return {};
 }
 
 AsyncHttpParseResult AsyncHttpRequestParser::_parse_chunk_data() {
@@ -229,7 +234,7 @@ AsyncHttpParseResult AsyncHttpRequestParser::_parse_chunk_data() {
                          _buffer.begin() + static_cast<ptrdiff_t>(_chunk_size));
     _buffer.erase(0, _chunk_size + 2);
     _state = State::ReadingChunkSize;
-    return _parse_chunk_size();
+    return {};
 }
 
 AsyncHttpParseResult AsyncHttpRequestParser::_parse_chunk_trailer() {

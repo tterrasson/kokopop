@@ -3,6 +3,8 @@
 
 #include <string>
 
+#include <pthread.h>
+
 namespace {
 
 kokopop::AsyncHttpRequestParser make_parser() {
@@ -131,6 +133,27 @@ TEST_CASE("async_http_parser rejects invalid content length as bad request") {
 
     REQUIRE(result.status == kokopop::AsyncHttpParseResult::Status::Error);
     CHECK(result.status_code == 400);
+}
+
+TEST_CASE("async_http_parser reads many tiny chunks in constant stack") {
+    // One 64 KiB append of one-byte chunks used to recurse three frames per
+    // chunk. Run it on the 512 KiB stack macOS gives a std::thread.
+    pthread_attr_t attr;
+    REQUIRE(pthread_attr_init(&attr) == 0);
+    REQUIRE(pthread_attr_setstacksize(&attr, 512 * 1024) == 0);
+    size_t body_size = 0;
+    pthread_t thread;
+    REQUIRE(pthread_create(&thread, &attr, [](void * out) -> void * {
+        kokopop::AsyncHttpRequestParser parser(1024, 1 << 20);
+        std::string data = "POST /tts HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
+        for (int i = 0; i < 10000; ++i) data += "1\r\na\r\n";
+        data += "0\r\n\r\n";
+        *static_cast<size_t *>(out) = feed(parser, data).request.body.size();
+        return nullptr;
+    }, &body_size) == 0);
+    pthread_join(thread, nullptr);
+    pthread_attr_destroy(&attr);
+    CHECK(body_size == 10000u);
 }
 
 TEST_CASE("async_http_parser keep alive and pipelined requests") {
