@@ -150,12 +150,12 @@ int main(int argc, char ** argv) {
             size_t n = fread(raw, 1, BUF_SIZE, stdin);
             if (n == 0) break;
 
+            // fread() only returns short at the end of the input: play the
+            // whole samples of that last block, without any trailing bytes.
             if (format == InputFormat::PcmF32) {
-                if (n % sizeof(float) != 0) continue;
                 const float * samples = reinterpret_cast<const float *>(raw);
                 playback->write(samples, n / sizeof(float));
             } else if (format == InputFormat::PcmS16) {
-                if (n % sizeof(int16_t) != 0) continue;
                 const int16_t * s16 = reinterpret_cast<const int16_t *>(raw);
                 size_t ns = n / sizeof(int16_t);
                 for (size_t i = 0; i < ns; ++i) {
