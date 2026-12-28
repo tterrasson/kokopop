@@ -45,6 +45,8 @@ public:
     }
 
     /// Submit a new synthesis request. Returns the RequestContext.
+    /// `chunk_config_override`, when present, replaces the mode's preset: start
+    /// from that preset to change a few fields.
     std::shared_ptr<RequestContext> submit(
         const std::string & text,
         const std::string & voice,

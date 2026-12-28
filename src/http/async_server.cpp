@@ -806,7 +806,9 @@ void AsyncHttpServer::_dispatch_request(Connection & conn) {
                      text_str.size(), current_voice.c_str(), spd, fmt_name);
 
         // Submit to scheduler (round-robin interleaving)
-        ChunkConfig chunk_cfg_override;
+        ChunkConfig chunk_cfg_override = current_mode == StreamMode::LongForm
+            ? make_long_form_config()
+            : make_adaptative_config();
         bool has_chunk_cfg_override = false;
         if (first_chunk_target_tokens > 0) {
             chunk_cfg_override.first_chunk_target_max_tokens = first_chunk_target_tokens;

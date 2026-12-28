@@ -66,6 +66,32 @@ TEST_CASE("synthesis_scheduler_sleeps_while_the_client_is_slow") {
     CHECK(ctx->chunks_completed.load() > before);
 }
 
+TEST_CASE("async_server_honours_every_first_chunk_target") {
+    // 100 is also the ChunkConfig default, which used to read as "not set".
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    kokopop::SynthesisScheduler scheduler(*model);
+    kokopop::AsyncHttpServer server;
+    server.set_model(model.get());
+    server.set_scheduler(scheduler);
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+
+    std::string text;
+    for (int i = 0; i < 30; ++i) text += "This sentence is long enough to matter. ";
+    // Size line of the first HTTP chunk, which carries the first audio chunk.
+    const auto first_chunk = [&](const std::string & option) {
+        const std::string response = http_roundtrip(port, tts_request(
+            "{\"voice\":\"af_heart\",\"mode\":\"adaptative\"," + option +
+            "\"text\":\"" + text + "\"}"));
+        REQUIRE(response.find("HTTP/1.1 200") == 0);
+        const size_t body = response.find("\r\n\r\n") + 4;
+        return response.substr(body, response.find("\r\n", body) - body);
+    };
+    const std::string at_101 = first_chunk("\"first_chunk_target_tokens\":101,");
+    REQUIRE(at_101 != first_chunk(""));
+    CHECK_EQ(first_chunk("\"first_chunk_target_tokens\":100,"), at_101);
+}
+
 TEST_CASE("async_server_sleeps_until_the_next_chunk") {
     const std::shared_ptr<kokopop::Model> model = load_mock_model();
     kokopop::SynthesisScheduler scheduler(*model);

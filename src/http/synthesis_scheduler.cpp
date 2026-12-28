@@ -144,6 +144,7 @@ void SynthesisScheduler::_worker_loop() {
             options.mode = ctx->mode;
             options.chunk_config = ctx->chunk_config;
             options.has_chunk_config = ctx->has_chunk_config;
+            options.use_exact_chunk_config = ctx->has_chunk_config;
             options.diffusion = ctx->diffusion;
             options.has_noise_seed = ctx->has_noise_seed;
             options.noise_seed = ctx->noise_seed;

@@ -52,7 +52,7 @@ struct RequestContext {
     float speed = 1.0f;
     StreamMode mode = StreamMode::Adaptative;
     AudioFormat format = AudioFormat::PCM;
-    ChunkConfig chunk_config;      // override fields (defaults = no-op)
+    ChunkConfig chunk_config;      // replaces the preset if has_chunk_config
     bool has_chunk_config = false;
     KokoroDiffusionOptions diffusion{};  // disabled by default
     bool     has_noise_seed = false;     // sanoTTS deterministic noise
