@@ -414,7 +414,7 @@ JSON protocol (one command per line):
 | `{"text": "..."}` | Accumulate text |
 | `{"text": "...", "flush": true}` | Add text and trigger generation |
 | `{"flush": true}` | Generate all accumulated text |
-| `{"stop": true}` | Stop streaming |
+| `{"stop": true}` | Generate any remaining text, then exit |
 
 #### HTTP server mode (asynchronous)
 

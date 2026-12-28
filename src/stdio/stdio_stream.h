@@ -6,7 +6,7 @@
 //   {"text": "Hello world"}              >> accumulate text
 //   {"text": "Hello", "flush": true}    >> add text and generate
 //   {"flush": true}                      >> generate all accumulated text
-//   {"stop": true}                       >> stop streaming
+//   {"stop": true}                       >> generate what is left, then exit
 //
 // This module is used by tools/kokopop_stream.cpp when NOT in --http mode.
 
@@ -84,7 +84,8 @@ private:
 
     void _on_audio(const float * data, size_t n_samples, int chunk_index, void * user_data);
     void _synthesize(const std::string & text);
-    void _process_line(const std::string & line);
+    /// Returns false once the session should end ({"stop": true}).
+    bool _process_line(const std::string & line);
 };
 
 } // namespace kokopop

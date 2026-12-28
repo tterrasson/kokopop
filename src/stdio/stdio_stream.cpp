@@ -69,10 +69,10 @@ StdioStreamer::~StdioStreamer() {
 void StdioStreamer::run() {
     std::string line;
     while (std::getline(std::cin, line)) {
-        _process_line(line);
+        if (!_process_line(line)) break;
     }
 
-    // Flush any remaining accumulated text on EOF
+    // Flush any remaining accumulated text on EOF or stop
     if (!_text_buffer.empty()) {
         _synthesize(_text_buffer);
         _text_buffer.clear();
@@ -85,14 +85,15 @@ void StdioStreamer::join() {
     }
     _handles.clear();
 
-    // Save WAV if requested
-    if (!_out_path.empty()) {
+    // Save WAV if requested, once: the destructor joins again
+    if (!_out_path.empty() && !_wav_accum.samples.empty()) {
         if (_wav_accum.save()) {
             std::fprintf(stderr, "[kokopop] WAV saved: %s (%zu samples)\n",
                         _out_path.c_str(), _wav_accum.samples.size());
         } else {
             std::fprintf(stderr, "[kokopop] Failed to save WAV file\n");
         }
+        _wav_accum.samples.clear();
     }
 }
 
@@ -142,15 +143,15 @@ void StdioStreamer::_synthesize(const std::string & text) {
     _handles.push_back(std::move(handle));
 }
 
-void StdioStreamer::_process_line(const std::string & raw_line) {
+bool StdioStreamer::_process_line(const std::string & raw_line) {
     // Trim
     size_t start = raw_line.find_first_not_of(" \t\r\n");
-    if (start == std::string::npos) return;
+    if (start == std::string::npos) return true;
     std::string line = raw_line.substr(start);
     size_t end = line.find_last_not_of(" \t\r\n");
     if (end != std::string::npos) line = line.substr(0, end + 1);
 
-    if (line.empty()) return;
+    if (line.empty()) return true;
 
     // Parse JSON with yyjson
     yyjson_read_err err;
@@ -158,14 +159,14 @@ void StdioStreamer::_process_line(const std::string & raw_line) {
                                         YYJSON_READ_ALLOW_TRAILING_COMMAS, nullptr, &err);
     if (!doc) {
         std::fprintf(stderr, "[kokopop] JSON parse error: %s\n", err.msg);
-        return;
+        return true;
     }
 
     yyjson_val * root = yyjson_doc_get_root(doc);
     if (!yyjson_is_obj(root)) {
         std::fprintf(stderr, "[kokopop] JSON is not an object\n");
         yyjson_doc_free(doc);
-        return;
+        return true;
     }
 
     // Extract fields using yyjson
@@ -182,16 +183,6 @@ void StdioStreamer::_process_line(const std::string & raw_line) {
 
     yyjson_doc_free(doc);
 
-    // Handle stop
-    if (stop) {
-        if (!_text_buffer.empty() && !text_str.empty()) {
-            _text_buffer += text_str;
-            flush = true;
-        } else {
-            return;
-        }
-    }
-
     // Accumulate text
     if (!text_str.empty()) {
         _text_buffer += text_str;
@@ -202,6 +193,7 @@ void StdioStreamer::_process_line(const std::string & raw_line) {
         _synthesize(_text_buffer);
         _text_buffer.clear();
     }
+    return !stop;
 }
 
 } // namespace kokopop

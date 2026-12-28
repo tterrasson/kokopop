@@ -1,11 +1,21 @@
 #include "test_helpers.h"
 #include "streaming/streaming.h"
 #include "http/synthesis_scheduler.h"
+#include "stdio/stdio_stream.h"
+
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <future>
+#include <iostream>
+#include <iterator>
 #include <mutex>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -201,4 +211,43 @@ TEST_CASE("synthesis_scheduler_stop_cannot_miss_the_worker") {
         finished->set_value();
     }).detach();
     CHECK(done.wait_for(std::chrono::seconds(20)) == std::future_status::ready);
+}
+
+TEST_CASE("stdio_streamer_stop_ends_the_session") {
+    auto model = load_mock_model();
+    const std::string path =
+        (std::filesystem::temp_directory_path() / "kokopop_test_stdio_stop.wav").string();
+    // Raw audio goes to stdout, so point that elsewhere for the duration.
+    const auto wav_for = [&](const std::string & commands) {
+        std::fflush(stdout);
+        const int saved_stdout = ::dup(STDOUT_FILENO);
+        const int null_fd = ::open("/dev/null", O_WRONLY);
+        ::dup2(null_fd, STDOUT_FILENO);
+        std::istringstream input(commands);
+        std::streambuf * saved_cin = std::cin.rdbuf(input.rdbuf());
+        std::cin.clear();
+        {
+            kokopop::StdioStreamer streamer(*model, "af_heart", 1.0f,
+                                            kokopop::StreamMode::LongForm, path);
+            streamer.run();
+        }
+        std::cin.rdbuf(saved_cin);
+        ::dup2(saved_stdout, STDOUT_FILENO);
+        ::close(saved_stdout);
+        ::close(null_fd);
+        std::ifstream file(path, std::ios::binary);
+        std::string bytes((std::istreambuf_iterator<char>(file)), {});
+        std::filesystem::remove(path);
+        return bytes;
+    };
+
+    const std::string expected = wav_for(R"({"text":"One sentence. Another one.","flush":true})");
+    REQUIRE(expected.size() > 44);
+    // The text of the stop line counts once, with or without some buffered
+    // before it, and nothing after that line is read.
+    CHECK(wav_for("{\"text\":\"One sentence. \"}\n"
+                  "{\"text\":\"Another one.\",\"stop\":true}\n"
+                  "{\"text\":\"Not this.\",\"flush\":true}\n") == expected);
+    CHECK(wav_for("{\"text\":\"One sentence. Another one.\",\"stop\":true}\n"
+                  "{\"text\":\"Not this.\",\"flush\":true}\n") == expected);
 }
