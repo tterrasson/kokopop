@@ -43,15 +43,25 @@ struct AudioObject {
     int32_t is_final;
 };
 
+/// Native handles are used without the GIL and allow one caller at a time, so
+/// each object that owns one tracks whether it is in a call. Both flags are
+/// only touched with the GIL held.
+struct CallState {
+    bool in_call;
+    bool close_requested;
+};
+
 struct SynthesisSessionObject {
     PyObject_HEAD
     kokopop_synthesis * handle;
     PyObject * model_owner;
+    CallState call;
 };
 
 struct AudioEncoderObject {
     PyObject_HEAD
     kokopop_audio_encoder * handle;
+    CallState call;
 };
 
 struct StreamIteratorObject {
@@ -62,6 +72,7 @@ struct StreamIteratorObject {
     PyObject * pending;
     Py_ssize_t pending_index;
     int done;
+    CallState call;
 };
 
 int parse_backend(const char * backend, int32_t & out) {
@@ -338,15 +349,55 @@ int require_encoder_open(AudioEncoderObject * self) {
     return -1;
 }
 
-void stream_iterator_close(StreamIteratorObject * self) {
+void release_handle(SynthesisSessionObject * self) {
     kokopop_synthesis_free(self->handle);
     self->handle = nullptr;
-    Py_XDECREF(self->model_owner);
-    self->model_owner = nullptr;
-    Py_XDECREF(self->pending);
-    self->pending = nullptr;
+    Py_CLEAR(self->model_owner);
+}
+
+void release_handle(AudioEncoderObject * self) {
+    kokopop_audio_encoder_free(self->handle);
+    self->handle = nullptr;
+}
+
+void release_handle(StreamIteratorObject * self) {
+    kokopop_synthesis_free(self->handle);
+    self->handle = nullptr;
+    Py_CLEAR(self->model_owner);
+    Py_CLEAR(self->pending);
     self->pending_index = 0;
     self->done = 1;
+}
+
+template <typename Object>
+int begin_call(Object * self) {
+    if (self->call.in_call) {
+        PyErr_Format(PyExc_RuntimeError, "%s is already in use by another thread",
+                     Py_TYPE(self)->tp_name);
+        return -1;
+    }
+    self->call.in_call = true;
+    return 0;
+}
+
+/// Ends the call, and carries out a close() made from another thread meanwhile.
+template <typename Object>
+void end_call(Object * self) {
+    self->call.in_call = false;
+    if (self->call.close_requested) {
+        self->call.close_requested = false;
+        release_handle(self);
+    }
+}
+
+template <typename Object>
+PyObject * close_object(Object * self) {
+    if (self->call.in_call) {
+        self->call.close_requested = true;
+    } else {
+        release_handle(self);
+    }
+    Py_RETURN_NONE;
 }
 
 void Model_dealloc(ModelObject * self) {
@@ -526,6 +577,7 @@ PyObject * Model_stream(ModelObject * self, PyObject * args, PyObject * kwargs) 
     iter->pending = nullptr;
     iter->pending_index = 0;
     iter->done = 0;
+    iter->call = CallState{};
     return reinterpret_cast<PyObject *>(iter);
 }
 
@@ -534,7 +586,7 @@ PyObject * Model_stream_py(PyObject * self, PyObject * args, PyObject * kwargs) 
 }
 
 void StreamIterator_dealloc(StreamIteratorObject * self) {
-    stream_iterator_close(self);
+    release_handle(self);
     Py_TYPE(self)->tp_free(reinterpret_cast<PyObject *>(self));
 }
 
@@ -561,24 +613,31 @@ PyObject * StreamIterator_iternext(StreamIteratorObject * self) {
 
     kokopop_audio_chunk * chunks = nullptr;
     size_t n_chunks = 0;
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_synthesis_next(self->handle, self->max_chunks, &chunks, &n_chunks);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
-        stream_iterator_close(self);
+        release_handle(self);
         raise_kokopop_error(rc);
         return nullptr;
     }
+    if (self->handle == nullptr) {  // closed from another thread meanwhile
+        kokopop_audio_chunks_free(chunks, n_chunks);
+        PyErr_SetNone(PyExc_StopIteration);
+        return nullptr;
+    }
     if (n_chunks == 0) {
-        stream_iterator_close(self);
+        release_handle(self);
         PyErr_SetNone(PyExc_StopIteration);
         return nullptr;
     }
 
     PyObject * list = chunks_to_list(chunks, n_chunks);
     if (list == nullptr) {
-        stream_iterator_close(self);
+        release_handle(self);
         return nullptr;
     }
     auto * last = reinterpret_cast<AudioObject *>(PyList_GET_ITEM(list, static_cast<Py_ssize_t>(n_chunks - 1)));
@@ -601,8 +660,7 @@ PyObject * StreamIterator_iternext(StreamIteratorObject * self) {
 }
 
 PyObject * StreamIterator_close(StreamIteratorObject * self, PyObject *) {
-    stream_iterator_close(self);
-    Py_RETURN_NONE;
+    return close_object(self);
 }
 
 void Audio_dealloc(AudioObject * self) {
@@ -678,10 +736,7 @@ PyObject * Audio_write_wav(AudioObject * self, PyObject * args) {
 }
 
 void SynthesisSession_dealloc(SynthesisSessionObject * self) {
-    kokopop_synthesis_free(self->handle);
-    self->handle = nullptr;
-    Py_XDECREF(self->model_owner);
-    self->model_owner = nullptr;
+    release_handle(self);
     Py_TYPE(self)->tp_free(reinterpret_cast<PyObject *>(self));
 }
 
@@ -717,10 +772,12 @@ PyObject * SynthesisSession_push_text(SynthesisSessionObject * self, PyObject * 
     if (require_synthesis_open(self) < 0) return nullptr;
     const char * text = nullptr;
     if (!PyArg_ParseTuple(args, "s", &text)) return nullptr;
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_synthesis_push_text(self->handle, text);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
         return nullptr;
@@ -730,10 +787,12 @@ PyObject * SynthesisSession_push_text(SynthesisSessionObject * self, PyObject * 
 
 PyObject * SynthesisSession_finish_input(SynthesisSessionObject * self, PyObject *) {
     if (require_synthesis_open(self) < 0) return nullptr;
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_synthesis_finish_input(self->handle);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
         return nullptr;
@@ -751,10 +810,12 @@ PyObject * SynthesisSession_next(SynthesisSessionObject * self, PyObject * args,
     size_t max_chunks = static_cast<size_t>(std::max(1, max_chunks_i));
     kokopop_audio_chunk * chunks = nullptr;
     size_t n_chunks = 0;
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_synthesis_next(self->handle, max_chunks, &chunks, &n_chunks);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
         return nullptr;
@@ -767,10 +828,7 @@ PyObject * SynthesisSession_next_py(PyObject * self, PyObject * args, PyObject *
 }
 
 PyObject * SynthesisSession_close(SynthesisSessionObject * self, PyObject *) {
-    kokopop_synthesis_free(self->handle);
-    self->handle = nullptr;
-    Py_CLEAR(self->model_owner);
-    Py_RETURN_NONE;
+    return close_object(self);
 }
 
 PyObject * SynthesisSession_enter(SynthesisSessionObject * self, PyObject *) {
@@ -784,8 +842,7 @@ PyObject * SynthesisSession_exit(SynthesisSessionObject * self, PyObject *) {
 }
 
 void AudioEncoder_dealloc(AudioEncoderObject * self) {
-    kokopop_audio_encoder_free(self->handle);
-    self->handle = nullptr;
+    release_handle(self);
     Py_TYPE(self)->tp_free(reinterpret_cast<PyObject *>(self));
 }
 
@@ -819,10 +876,12 @@ int AudioEncoder_init(AudioEncoderObject * self, PyObject * args, PyObject * kwa
 PyObject * AudioEncoder_start(AudioEncoderObject * self, PyObject *) {
     if (require_encoder_open(self) < 0) return nullptr;
     kokopop_bytes bytes{};
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_audio_encoder_start(self->handle, &bytes);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
         return nullptr;
@@ -839,11 +898,16 @@ PyObject * AudioEncoder_push(AudioEncoderObject * self, PyObject * args, PyObjec
         return nullptr;
     }
 
+    // GetBuffer and Release run arbitrary code, so check the handle after them.
     Py_buffer view{};
     if (PyObject_GetBuffer(samples, &view, PyBUF_CONTIG_RO) < 0) return nullptr;
     if (view.len % static_cast<Py_ssize_t>(sizeof(float)) != 0) {
         PyBuffer_Release(&view);
         PyErr_SetString(PyExc_ValueError, "samples buffer size must be a multiple of float32");
+        return nullptr;
+    }
+    if (require_encoder_open(self) < 0 || begin_call(self) < 0) {
+        PyBuffer_Release(&view);
         return nullptr;
     }
 
@@ -857,6 +921,7 @@ PyObject * AudioEncoder_push(AudioEncoderObject * self, PyObject * args, PyObjec
         is_final,
         &bytes);
     Py_END_ALLOW_THREADS
+    end_call(self);
     PyBuffer_Release(&view);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
@@ -877,10 +942,12 @@ PyObject * AudioEncoder_finish(AudioEncoderObject * self, PyObject * args, PyObj
         return nullptr;
     }
     kokopop_bytes bytes{};
+    if (begin_call(self) < 0) return nullptr;
     int rc = KOKOPOP_OK;
     Py_BEGIN_ALLOW_THREADS
     rc = kokopop_audio_encoder_finish(self->handle, success, &bytes);
     Py_END_ALLOW_THREADS
+    end_call(self);
     if (rc != KOKOPOP_OK) {
         raise_kokopop_error(rc);
         return nullptr;
@@ -893,9 +960,7 @@ PyObject * AudioEncoder_finish_py(PyObject * self, PyObject * args, PyObject * k
 }
 
 PyObject * AudioEncoder_close(AudioEncoderObject * self, PyObject *) {
-    kokopop_audio_encoder_free(self->handle);
-    self->handle = nullptr;
-    Py_RETURN_NONE;
+    return close_object(self);
 }
 
 PyObject * AudioEncoder_enter(AudioEncoderObject * self, PyObject *) {

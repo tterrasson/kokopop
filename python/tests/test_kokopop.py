@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import array
 import struct
+import threading
+import time
 from pathlib import Path
 
 import kokopop
@@ -338,3 +340,36 @@ def test_stream_iterator_use_after_close(mock_gguf):
         next(stream)
     # close() is idempotent.
     stream.close()
+
+
+def test_close_and_reuse_from_another_thread(mock_gguf):
+    # Synthesis runs without the GIL: closing used to free the session, and
+    # possibly the model, under the thread still inside next().
+    text = "This sentence is long enough to matter. " * 1000
+    refused = 0
+    for delay in (0.0, 0.002, 0.005, 0.01):
+        stream = kokopop.Model(str(mock_gguf)).stream(
+            text, voice="af_heart", mode="long_form", max_chunks=100000)
+        errors = []
+
+        def consume():
+            try:
+                for _ in stream:
+                    pass
+            except Exception as error:  # pragma: no cover - reported below
+                errors.append(error)
+
+        thread = threading.Thread(target=consume)
+        thread.start()
+        time.sleep(delay)
+        try:
+            next(stream, None)
+        except RuntimeError as error:
+            assert "another thread" in str(error)
+            refused += 1
+        stream.close()
+        thread.join()
+        assert all("another thread" in str(error) for error in errors)
+        with pytest.raises(StopIteration):
+            next(stream)
+    assert refused
