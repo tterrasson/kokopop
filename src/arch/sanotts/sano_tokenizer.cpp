@@ -414,10 +414,10 @@ bool clamp_ids_to_vocab(const std::vector<uint32_t> & ids, uint32_t vocab_size,
             continue;
         }
         if (table.fallback_id < 0) {
-            out.clear();
             error = "token id " + std::to_string(id) + " is outside the " +
                     component + " vocabulary of " + std::to_string(vocab_size) +
                     ", and this voice forbids a fallback";
+            out.clear();  // after the message: `id` refers into it
             return false;
         }
         const uint32_t fallback = static_cast<uint32_t>(table.fallback_id);
