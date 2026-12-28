@@ -1,11 +1,13 @@
 #include "kokopop.h"
 #include "core/backend_names.h"
+#include "core/cli_args.h"
 #include "model/model.h"
 #include "streaming/streaming.h"
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -290,17 +292,14 @@ bool parse_args(int argc, char ** argv, Options & opts) {
             list_languages();
             std::exit(0);
         } else if (std::strcmp(argv[i], "--speed") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return false; }
-            opts.speed = std::stof(v);
+            opts.speed = static_cast<float>(
+                kokopop::cli::arg_double(i, argc, argv, "--speed", argv[0], 0.0, 100.0));
         } else if (std::strcmp(argv[i], "--threads") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return false; }
-            opts.threads = std::stoi(v);
+            opts.threads = static_cast<int>(
+                kokopop::cli::arg_int(i, argc, argv, "--threads", argv[0], 0, 1024));
         } else if (std::strcmp(argv[i], "--n-sentences") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return false; }
-            opts.n_sentences = std::stoi(v);
+            opts.n_sentences = static_cast<int>(
+                kokopop::cli::arg_int(i, argc, argv, "--n-sentences", argv[0], 0, 1000000));
         } else if (std::strcmp(argv[i], "--backend") == 0) {
             const char * v = arg_value(i, argc, argv);
             if (!v) { usage(argv[0]); return false; }
@@ -310,9 +309,8 @@ bool parse_args(int argc, char ** argv, Options & opts) {
                 return false;
             }
         } else if (std::strcmp(argv[i], "--seed") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return false; }
-            opts.seed = static_cast<unsigned int>(std::stoi(v));
+            opts.seed = static_cast<unsigned int>(
+                kokopop::cli::arg_int(i, argc, argv, "--seed", argv[0], 0, UINT32_MAX));
         } else if (std::strcmp(argv[i], "--help") == 0 || std::strcmp(argv[i], "-h") == 0) {
             usage(argv[0]);
             std::exit(0);

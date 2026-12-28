@@ -1,6 +1,7 @@
 #include "kokopop.h"
 
 #include "core/backend_names.h"
+#include "core/cli_args.h"
 #include "core/parse_integer.h"
 #include "playback/playback.h"
 
@@ -156,13 +157,11 @@ int main(int argc, char ** argv) {
             }
             play = true;
         } else if (std::strcmp(argv[i], "--speed") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return 2; }
-            speed = std::stof(v);
+            speed = static_cast<float>(
+                kokopop::cli::arg_double(i, argc, argv, "--speed", argv[0], 0.0, 100.0));
         } else if (std::strcmp(argv[i], "--threads") == 0) {
-            const char * v = arg_value(i, argc, argv);
-            if (!v) { usage(argv[0]); return 2; }
-            threads = std::stoi(v);
+            threads = static_cast<int>(
+                kokopop::cli::arg_int(i, argc, argv, "--threads", argv[0], 0, 1024));
         } else if (std::strcmp(argv[i], "--seed") == 0) {
             const char * v = arg_value(i, argc, argv);
             if (!v) { usage(argv[0]); return 2; }
