@@ -302,12 +302,10 @@ TEST_CASE("force_split_unit mandarin delimiters") {
     }
 }
 
-TEST_CASE("force_split_unit word split fallback") {
+TEST_CASE("force_split_unit leaves unpunctuated text whole") {
     auto parts = force_split_unit("hello world foo");
-    CHECK_EQ(parts.size(), 3u);
-    CHECK_EQ(parts[0], "hello");
-    CHECK_EQ(parts[1], "world");
-    CHECK_EQ(parts[2], "foo");
+    REQUIRE_EQ(parts.size(), 1u);
+    CHECK_EQ(parts[0], "hello world foo");
 }
 
 // ---- Public API helpers ----

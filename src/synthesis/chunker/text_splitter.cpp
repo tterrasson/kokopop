@@ -418,7 +418,7 @@ std::vector<std::string> force_split_unit(const std::string & text) {
     auto weak_parts = split_keep_delimiter(text, { ", ", "，", "、" });
     if (weak_parts.size() > 1) return weak_parts;
 
-    return split_by_words(text);
+    return { text };
 }
 
 std::vector<std::string> split_by_words(const std::string & text) {

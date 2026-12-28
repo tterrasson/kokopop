@@ -422,3 +422,39 @@ TEST_CASE("prepare_chunk_units_marks_paragraph_ends") {
     auto chunk = kokopop::build_adaptative_chunk(units, next, cfg, 32, true, tokenize, error);
     CHECK_EQ(chunk.boundary_after, kokopop::Boundary::Paragraph);
 }
+
+TEST_CASE("chunk_text_keeps_phrases_when_a_clause_has_no_punctuation") {
+    // An oversized clause without punctuation used to be phonemized one word at
+    // a time, each read as if it stood alone ("a" as the name of the letter).
+    std::vector<std::string> spoken;
+    auto phonemize = [&spoken](const std::string & text, std::string & phonemes,
+                               std::string &) {
+        spoken.push_back(text);
+        phonemes = text;
+        return true;
+    };
+    auto tokenize = [](const std::string & phonemes, std::vector<uint32_t> & ids,
+                       std::string &) {
+        ids.assign(phonemes.size(), 1);
+        return true;
+    };
+
+    std::string text;
+    for (int i = 0; i < 60; ++i) {
+        text += "word" + std::to_string(i) + " ";
+    }
+    std::string error;
+    auto cfg = kokopop::make_adaptative_config();
+    auto units = kokopop::prepare_chunk_units(text, cfg, phonemize, tokenize, {}, error);
+
+    std::string joined;
+    for (size_t i = 0; i < units.size(); ++i) {
+        CHECK_LE(units[i].n_tokens, cfg.target_max_tokens);
+        if (i + 1 < units.size()) {
+            CHECK_GT(units[i].n_tokens, cfg.target_max_tokens / 2);
+        }
+        joined += units[i].text + " ";
+    }
+    // Nothing lost, repeated or reordered.
+    CHECK_EQ(joined, text.substr(0, text.size() - 1) + ". ");
+}

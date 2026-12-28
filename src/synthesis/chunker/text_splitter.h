@@ -29,7 +29,8 @@ Boundary infer_boundary_type(const std::string & text);
 /// Each unit keeps its delimiter
 std::vector<std::string> split_into_candidate_units(const std::string & text);
 
-/// Split a single oversized unit by punctuation boundaries
+/// Split a single oversized unit by punctuation boundaries. Without any, the
+/// text comes back whole: how many words fit a unit is for the caller to measure.
 std::vector<std::string> force_split_unit(const std::string & text);
 
 /// Split text by words (keeping punctuation attached to words)
