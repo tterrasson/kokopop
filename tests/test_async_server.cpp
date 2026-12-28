@@ -1,6 +1,7 @@
 #include "test_helpers.h"
 #include "http/async_server.h"
 
+#include <atomic>
 #include <chrono>
 #include <ctime>
 #include <memory>
@@ -88,6 +89,26 @@ TEST_CASE("async_server_sleeps_until_the_next_chunk") {
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(idle_cpu_load(300) < 0.3);
     ::close(fd);
+    server.stop();
+    server.join();
+}
+
+TEST_CASE("async_server_accepts_the_documented_format_names") {
+    const std::shared_ptr<kokopop::Model> model = load_mock_model();
+    kokopop::SynthesisScheduler scheduler(*model);
+    kokopop::AsyncHttpServer server;
+    server.set_model(model.get());
+    server.set_scheduler(scheduler);
+    const int port = find_free_port();
+    REQUIRE(server.start("127.0.0.1", port));
+    for (const char * format : {"pcm", "wav"}) {
+        const std::string response = http_roundtrip(
+            port, tts_request(std::string(R"({"text":"Hello.","voice":"af_heart","format":")") +
+                              format + "\"}"));
+        CAPTURE(format);
+        CHECK(response.find("HTTP/1.1 200") == 0);
+        CHECK(response.size() > 1000);
+    }
     server.stop();
     server.join();
 }

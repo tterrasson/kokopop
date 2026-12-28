@@ -718,7 +718,8 @@ void AsyncHttpServer::_dispatch_request(int fd, Connection & conn) {
         RequestContext::AudioFormat fmt = RequestContext::AudioFormat::PCM;
         if (fmt_str) {
             std::string fs(fmt_str);
-            if (fs == "wav")      fmt = RequestContext::AudioFormat::WAV;
+            if (fs == "pcm")      fmt = RequestContext::AudioFormat::PCM;
+            else if (fs == "wav") fmt = RequestContext::AudioFormat::WAV;
             else if (fs == "ogg") fmt = RequestContext::AudioFormat::OGG_OPUS;
             else {
                 yyjson_doc_free(doc);
