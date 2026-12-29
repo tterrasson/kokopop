@@ -66,7 +66,7 @@ using Signal = std::vector<double>;  // [T, C], T fastest
 inline Signal ref_conv1d(const Signal & x, int64_t il, int64_t ic_n, const ggml_tensor * w, const ggml_tensor * b,
                   int k_n, int stride, int dilation, int padding) {
     const int64_t oc_n = b->ne[0];
-    const int64_t ol = (il + 2 * padding - dilation * (k_n - 1) - 1) / stride + 1;
+    const int64_t ol = (il + int64_t{2} * padding - static_cast<int64_t>(dilation) * (k_n - 1) - 1) / stride + 1;
     Signal y(static_cast<size_t>(ol * oc_n));
     for (int64_t oc = 0; oc < oc_n; ++oc) {
         for (int64_t t = 0; t < ol; ++t) {

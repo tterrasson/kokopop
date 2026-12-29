@@ -44,7 +44,7 @@ void check_conv(ggml_type type, int64_t il, int64_t ic, int64_t oc, int k, int d
     const ggml_tensor * weight = w.make(type, k, ic, oc, 0.1f);
     const ggml_tensor * bias = w.vec(oc, 0.5f);
     const std::vector<float> x = patterned(static_cast<size_t>(il * ic), 17);
-    const conv::Shape s{il, ic, il + 2 * padding - dilation * (k - 1), oc, k, dilation, padding};
+    const conv::Shape s{il, ic, il + int64_t{2} * padding - static_cast<int64_t>(dilation) * (k - 1), oc, k, dilation, padding};
     REQUIRE_GT(s.ol, 0);
     check_close(run_conv(s, x, weight, bias, n_threads),
                 ref_conv1d(widen(x), il, ic, weight, bias, k, 1, dilation, padding), 1e-5);
