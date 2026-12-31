@@ -44,9 +44,9 @@ include(FetchContent)
 FetchContent_Declare(
   ggml
   GIT_REPOSITORY https://github.com/ggml-org/ggml.git
-  GIT_TAG        v0.28.0
+  GIT_TAG        v1.4.0
   GIT_SHALLOW    FALSE
-  # Patches (bumped to v0.28.0):
+  # Patches (bumped to v1.4.0):
   # Fix 4: dispatch CONV_TRANSPOSE_1D with 32 threads/group and simd_sum
   #         reduction, avoiding GPU watchdog on large generator dims.
   # Apply only when the patch still matches. This keeps re-configure
@@ -55,8 +55,9 @@ FetchContent_Declare(
   #       Fix 5 (CUDA IM2COL grid-dim Y overflow) in GGML 0ce7ad3; both patches
   #       have been dropped.
   # Fix 6: retain the OpenCL SIN/COS, conv1d, convtranspose1d, LSTM and snake
-  #         kernels and the flat/dim-0 broadcast paths. Use upstream's Adreno
-  #         xmem f16 GEMM and narrow-N variants instead of the local GEMM patch.
+  #         kernels and the flat/dim-0 broadcast paths in ggml's modular
+  #         OpenCL backend. Use upstream's Adreno xmem f16 GEMM and narrow-N
+  #         variants instead of the old local GEMM patch.
   # Fix 7: run ggml's `-Wl,-v` linker probe inside the ggml build dir. With
   #         Emscripten the probe has no -o, so emcc otherwise links
   #         a.out.js/a.out.wasm into the directory emcmake was invoked from
