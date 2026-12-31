@@ -288,15 +288,6 @@ public:
         return ggml_backend_get_default_buffer_type(backend_);
     }
 
-    // ggml-opencl implements RELU/NEG/SUB/SCALE but not LEAKY_RELU. In the
-    // Kokoro vocoder the leaky_relus sit between convolutions on the largest
-    // tensors of the whole pipeline, so letting them fall back to the CPU
-    // means copying hundreds of MiB off and back onto the device, dozens of
-    // times per utterance.
-    bool has_leaky_relu() const override {
-        return false;
-    }
-
     bool prefers_direct_conv() const override {
         return true;
     }
